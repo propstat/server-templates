@@ -1,7 +1,7 @@
 services:
   vaultwarden:
     image: vaultwarden/server:latest
-    container_name: vaultwarden
+    container_name: pwmanager
     restart: unless-stopped
     environment:
       DOMAIN: ${customhostname:?Missing Hostname}

@@ -29,15 +29,23 @@ log() {
     logger -p "daemon.${priority}" -t "$LOG_TAG" -- "$*"
 }
 
-# Log unexpected script termination.
+TMP_JSON=""
+TMP_YAML=""
+
+# Remove temporary files and log unexpected script termination.
+# shellcheck disable=SC2329 # invoked via trap
 on_exit() {
     status=$?
+    rm -f "$TMP_JSON" "$TMP_YAML"
     if [ "$status" -ne 0 ]; then
         log err "Script terminated with exit status ${status}"
     fi
 }
 
 trap on_exit EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 log info "Starting Cloudflare IP range update"
 
@@ -60,23 +68,16 @@ if ! chmod 755 "$CONFIG_DIR"; then
     exit 1
 fi
 
-# Create temporary files and clean them up on exit.
+# Create temporary files; on_exit removes them.
 TMP_JSON=$(mktemp) || {
     log err "Failed to create a temporary Cloudflare response file"
     exit 1
 }
 
 TMP_YAML=$(mktemp) || {
-    rm -f "$TMP_JSON"
     log err "Failed to create a temporary IP configuration file"
     exit 1
 }
-
-cleanup() {
-    rm -f "$TMP_JSON" "$TMP_YAML"
-}
-
-trap cleanup EXIT HUP INT TERM
 
 # Download Cloudflare's IPv4 and IPv6 ranges in one request.
 if ! curl --fail --silent --show-error --location \

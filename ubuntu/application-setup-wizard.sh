@@ -50,7 +50,40 @@ log_error() {
     logger -t Propstat -p user.err "$1"
 }
 
-# Check for root privileges
+# ==============================================================================
+# Allows to set a custom license server for Propstat applications that require a license server.
+# ==============================================================================
+
+ps_licenseserver=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --licenseserver)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                printf '%s\n' "Error: --licenseserver requires a host name." >&2
+                exit 2
+            fi
+            ps_licenseserver=$2
+            shift 2
+            ;;
+        --licenseserver=*)
+            ps_licenseserver=${1#*=}
+            if [ -z "$ps_licenseserver" ]; then
+                printf '%s\n' "Error: --licenseserver requires a host name." >&2
+                exit 2
+            fi
+            shift
+            ;;
+        *)
+            printf 'Error: Unknown argument: %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+
+# ==============================================================================
+# Checks for Root Privileges
+# ==============================================================================
 
 log_info "Checking for root privileges."
 
@@ -141,6 +174,35 @@ while true; do
         *)
             printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please try again.${NC}"
             log_error "PROPSTAT License wrong option selected."
+            ;;
+    esac
+done
+
+# ==========================================
+# Accept the Privacy Policy
+# ==========================================
+
+log_info "Requesting acceptance of the Propstat Privacy Policy."
+
+while true; do
+    printf "${PS_GREEN}${PS_BOLD}Do you accept the privacy policy? [y/n]: ${NC}"
+    printf "${PS_GREY}${PS_BOLD}https://propstat.org/privacy/ ${NC}"
+    read -r reply
+
+    case "$reply" in
+        y|Y|yes|YES|Yes)
+            printf '%s\n' "${PS_GREEN}${PS_BOLD}You have accepted the privacy policy.${NC}"
+            log_info "PROPSTAT Privacy Policy accepted."
+            break
+            ;;
+        n|N|no|NO|No)
+            printf '%s\n' "${PS_RED}${PS_BOLD}Installation aborted.${NC}"
+            log_error "PROPSTAT Privacy Policy rejected and installation aborted."
+            exit 0
+            ;;
+        *)
+            printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please try again.${NC}"
+            log_error "PROPSTAT Privacy Policy wrong option selected."
             ;;
     esac
 done

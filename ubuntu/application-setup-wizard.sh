@@ -8,6 +8,7 @@ REPO_DIR="/opt/propstat/server-templates"
 SOURCE_DIR="$REPO_DIR/ubuntu/strategies"
 PROPSTAT_DIR="/etc/propstat"
 STRATEGIES_DIR="/etc/propstat/strategies"
+ps_licenseserver=""
 
 # ==============================================================================
 # PROPSTAT COLOR PALETTE
@@ -51,10 +52,29 @@ log_error() {
 }
 
 # ==============================================================================
-# Allows to set a custom license server for Propstat applications that require a license server.
+# Checks for Root Privileges
 # ==============================================================================
 
-ps_licenseserver=""
+log_info "Checking for root privileges."
+
+if [ "$(id -u)" -ne 0 ]; then
+    if ! command -v sudo >/dev/null 2>&1; then
+        printf '%s\n' "Error: sudo is required to install or remove Propstat." >&2
+        log_error "Sudo is required to install or remove Propstat."
+        exit 1
+    fi
+
+    printf '%s\n' "Root privileges are required; requesting sudo." >&2
+    if ! sudo -v; then
+        printf '%s\n' "Error: Could not authenticate with sudo." >&2
+        log_error "Could not authenticate with sudo."
+        exit 1
+    fi
+
+    exec sudo -n -- "$0" "$@"
+fi
+
+# Allow a custom license server for Propstat applications that require one.
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --licenseserver)
@@ -79,30 +99,6 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
-
-
-# ==============================================================================
-# Checks for Root Privileges
-# ==============================================================================
-
-log_info "Checking for root privileges."
-
-if [ "$(id -u)" -ne 0 ]; then
-    if ! command -v sudo >/dev/null 2>&1; then
-        printf '%s\n' "Error: sudo is required to install or remove Propstat." >&2
-        log_error "Sudo is required to install or remove Propstat."
-        exit 1
-    fi
-
-    printf '%s\n' "Root privileges are required; requesting sudo." >&2
-    if ! sudo -v; then
-        printf '%s\n' "Error: Could not authenticate with sudo." >&2
-        log_error "Could not authenticate with sudo."
-        exit 1
-    fi
-
-    exec sudo -n -- "$0" "$@"
-fi
 
 log_info "PROPSTAT Installation Wizard launched."
 
@@ -264,18 +260,20 @@ while true; do
 done
 
 if [ "$ACTION" = remove ]; then
-    if [ -f /etc/systemd/system/propstat-autoupdate.timer ]; then
-        if systemctl is-active --quiet propstat-autoupdate.timer ||
-           systemctl is-enabled --quiet propstat-autoupdate.timer; then
-            systemctl disable --now propstat-autoupdate.timer
-        fi
+    for timer in propstat-autoupdate propstat-cf-ip; do
+        if [ -f "/etc/systemd/system/$timer.timer" ]; then
+            if systemctl is-active --quiet "$timer.timer" ||
+               systemctl is-enabled --quiet "$timer.timer"; then
+                systemctl disable --now "$timer.timer"
+            fi
 
-        rm -f /var/lib/systemd/timers/stamp-propstat-autoupdate.timer
-        rm -f /etc/systemd/system/propstat-autoupdate.timer \
-            /etc/systemd/system/propstat-autoupdate.service
-        systemctl daemon-reload
-        log_notice "Propstat Auto Updater removed."
-    fi
+            rm -f "/var/lib/systemd/timers/stamp-$timer.timer" \
+                "/etc/systemd/system/$timer.timer" \
+                "/etc/systemd/system/$timer.service"
+            log_notice "Propstat $timer timer removed."
+            systemctl daemon-reload
+        fi
+    done
 
     rm -rf "$PROPSTAT_DIR"
     rm -f /usr/bin/propstatinstaller \
@@ -286,7 +284,7 @@ if [ "$ACTION" = remove ]; then
         /usr/bin/timezone \
         /etc/cron.d/propstat-cf-ip
     rm -rf "$REPO_DIR"
-    printf '%s\n' "The Propstat Applications and its cronjobs have been removed."
+    printf '%s\n' "The Propstat Applications and their scheduled tasks have been removed."
     log_notice "Propstat Scripts removed."
     exit 0
 fi
@@ -304,7 +302,7 @@ of some applications.
 - git
 - rsync
 - rclone
-- cron
+- jq
 - dnsutils
 
 =========================================================
@@ -324,16 +322,16 @@ if ! command -v rsync >/dev/null 2>&1; then
     packages="$packages rsync"
 fi
 
-if ! command -v cron >/dev/null 2>&1; then
-    packages="$packages cron"
-fi
-
 if ! command -v dig >/dev/null 2>&1; then
     packages="$packages dnsutils"
 fi
 
 if ! command -v rclone >/dev/null 2>&1; then
     packages="$packages rclone"
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+    packages="$packages jq"
 fi
 
 if [ -n "$packages" ]; then
@@ -387,8 +385,30 @@ ln -sfn "$REPO_DIR/ubuntu/helpers/change_ip.sh" /usr/bin/change-ip
 ln -sfn "$REPO_DIR/ubuntu/helpers/timezone.sh" /usr/bin/timezone
 
 printf '%s\n' "Scheduling daily Cloudflare IP range updates."
-printf '%s\n' "0 3 * * * root /usr/bin/cf-ip" > /etc/cron.d/propstat-cf-ip
-chmod 644 /etc/cron.d/propstat-cf-ip
+rm -f /etc/cron.d/propstat-cf-ip
+cat > /etc/systemd/system/propstat-cf-ip.service <<'EOF'
+[Unit]
+Description=Update Cloudflare IP ranges
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cf-ip
+EOF
+cat > /etc/systemd/system/propstat-cf-ip.timer <<'EOF'
+[Unit]
+Description=Daily Cloudflare IP range update
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+chmod 644 /etc/systemd/system/propstat-cf-ip.service \
+    /etc/systemd/system/propstat-cf-ip.timer
+systemctl daemon-reload
+systemctl enable --now propstat-cf-ip.timer
 
 # Load the confirmation helper for the public IP check and update prompt.
 . /usr/bin/confirm_continue

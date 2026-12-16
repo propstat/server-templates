@@ -182,7 +182,7 @@ Description=Scheduled Propstat automatic updates
 
 [Timer]
 OnCalendar=${CALENDAR}
-Persistent=false
+Persistent=true
 
 [Install]
 WantedBy=timers.target

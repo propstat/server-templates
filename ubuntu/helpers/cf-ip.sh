@@ -16,11 +16,9 @@ fi
 
 # Configuration
 CONFIG_DIR="/etc/propstat/global"
-IPV4_FILE="${CONFIG_DIR}/cfipv4"
-IPV6_FILE="${CONFIG_DIR}/cfipv6"
+CFIPS_FILE="${CONFIG_DIR}/cfips.yaml"
 
-IPV4_URL="https://www.cloudflare.com/ips-v4/"
-IPV6_URL="https://www.cloudflare.com/ips-v6/"
+IP_URL="https://api.cloudflare.com/client/v4/ips"
 
 LOG_TAG="propstat-cfips"
 
@@ -43,102 +41,93 @@ trap on_exit EXIT
 
 log info "Starting Cloudflare IP range update"
 
-# Ensure curl, logger, nginx and systemctl are available.
-for cmd in curl logger cmp install mktemp nginx systemctl; do
+# Ensure curl, jq, logger, nginx and systemctl are available.
+for cmd in curl jq logger cmp install mktemp nginx systemctl; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         log err "Required command not found: $cmd"
         exit 1
     fi
 done
 
-# Create directory and cache files with public read permissions.
+# Create the configuration directory with public read permissions.
 if ! install -d -o root -g root -m 755 "$CONFIG_DIR"; then
     log err "Failed to create configuration directory: $CONFIG_DIR"
     exit 1
 fi
 
-if [ ! -f "$IPV4_FILE" ]; then
-    if ! install -o root -g root -m 644 /dev/null "$IPV4_FILE"; then
-        log err "Failed to create $IPV4_FILE"
-        exit 1
-    fi
-fi
-
-if [ ! -f "$IPV6_FILE" ]; then
-    if ! install -o root -g root -m 644 /dev/null "$IPV6_FILE"; then
-        log err "Failed to create $IPV6_FILE"
-        exit 1
-    fi
-fi
-
-if ! chmod 755 "$CONFIG_DIR" ||
-   ! chmod 644 "$IPV4_FILE" "$IPV6_FILE"; then
-    log err "Failed to set configuration permissions"
+if ! chmod 755 "$CONFIG_DIR"; then
+    log err "Failed to set configuration directory permissions"
     exit 1
 fi
 
 # Create temporary files and clean them up on exit.
-TMP_IPV4=$(mktemp) || {
-    log err "Failed to create temporary IPv4 file"
+TMP_JSON=$(mktemp) || {
+    log err "Failed to create a temporary Cloudflare response file"
     exit 1
 }
 
-TMP_IPV6=$(mktemp) || {
-    rm -f "$TMP_IPV4"
-    log err "Failed to create temporary IPv6 file"
+TMP_YAML=$(mktemp) || {
+    rm -f "$TMP_JSON"
+    log err "Failed to create a temporary IP configuration file"
     exit 1
 }
 
 cleanup() {
-    rm -f "$TMP_IPV4" "$TMP_IPV6"
+    rm -f "$TMP_JSON" "$TMP_YAML"
 }
 
 trap cleanup EXIT HUP INT TERM
 
-# Download Cloudflare IPv4 ranges.
+# Download Cloudflare's IPv4 and IPv6 ranges in one request.
 if ! curl --fail --silent --show-error --location \
     --proto '=https' --tlsv1.2 \
-    "$IPV4_URL" -o "$TMP_IPV4" 2>&1; then
-    log err "Failed to download Cloudflare IPv4 ranges"
+    "$IP_URL" -o "$TMP_JSON" 2>&1; then
+    log err "Failed to download Cloudflare IP ranges"
     exit 1
 fi
 
-# Download Cloudflare IPv6 ranges.
-if ! curl --fail --silent --show-error --location \
-    --proto '=https' --tlsv1.2 \
-    "$IPV6_URL" -o "$TMP_IPV6" 2>&1; then
-    log err "Failed to download Cloudflare IPv6 ranges"
+# Reject API errors, missing lists, and malformed list entries before updating files.
+if ! jq -e '
+    .success == true
+    and (.result.ipv4_cidrs | type == "array" and length > 0 and
+        all(.[]; type == "string" and test("^[^[:space:]]+$")))
+    and (.result.ipv6_cidrs | type == "array" and length > 0 and
+        all(.[]; type == "string" and test("^[^[:space:]]+$")))
+' "$TMP_JSON" >/dev/null; then
+    log err "Cloudflare returned an invalid IP range response"
     exit 1
 fi
 
-# Reject empty downloads.
-if [ ! -s "$TMP_IPV4" ] || [ ! -s "$TMP_IPV6" ]; then
-    log err "Cloudflare returned an empty IP range list"
+if ! jq -r '
+    "ipv4_cidrs:\n"
+    + ([.result.ipv4_cidrs[] | "  - " + tojson] | join("\n"))
+    + "\nipv6_cidrs:\n"
+    + ([.result.ipv6_cidrs[] | "  - " + tojson] | join("\n"))
+    + "\n"
+' "$TMP_JSON" > "$TMP_YAML"; then
+    log err "Failed to create the Cloudflare IP configuration"
+    exit 1
+fi
+
+if [ ! -s "$TMP_YAML" ]; then
+    log err "Cloudflare returned an empty IP configuration"
     exit 1
 fi
 
 CHANGED=0
 
-# Compare and update IPv4 ranges.
-if ! cmp -s "$IPV4_FILE" "$TMP_IPV4"; then
-    if install -o root -g root -m 644 "$TMP_IPV4" "$IPV4_FILE"; then
-        log notice "Updated Cloudflare IPv4 ranges"
+# Compare and atomically update the combined IPv4 and IPv6 configuration.
+if ! cmp -s "$CFIPS_FILE" "$TMP_YAML"; then
+    if install -o root -g root -m 644 "$TMP_YAML" "$CFIPS_FILE"; then
+        log notice "Updated Cloudflare IP ranges"
         CHANGED=1
     else
-        log err "Failed to update $IPV4_FILE"
+        log err "Failed to update $CFIPS_FILE"
         exit 1
     fi
-fi
-
-# Compare and update IPv6 ranges.
-if ! cmp -s "$IPV6_FILE" "$TMP_IPV6"; then
-    if install -o root -g root -m 644 "$TMP_IPV6" "$IPV6_FILE"; then
-        log notice "Updated Cloudflare IPv6 ranges"
-        CHANGED=1
-    else
-        log err "Failed to update $IPV6_FILE"
-        exit 1
-    fi
+elif ! chmod 644 "$CFIPS_FILE"; then
+    log err "Failed to set configuration file permissions"
+    exit 1
 fi
 
 # Validate and restart Nginx only if ranges changed.

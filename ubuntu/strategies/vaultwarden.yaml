@@ -11,13 +11,12 @@ installation:
   - dependencies:
       - nginx
       - docker-compose
-      - certbot
-      - python3-certbot-dns-cloudflare
       - argon2
       - ufw
       - curl
       - podman
       - podman-compose
+      - lego
 
 variables:
   requires_env: yes

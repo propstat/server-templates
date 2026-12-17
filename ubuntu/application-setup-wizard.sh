@@ -8,6 +8,8 @@ REPO_DIR="/opt/propstat/server-templates"
 SOURCE_DIR="$REPO_DIR/ubuntu/strategies"
 PROPSTAT_DIR="/etc/propstat"
 STRATEGIES_DIR="/etc/propstat/strategies"
+# Exists while the setup waits to resume after a network change over SSH.
+RESUME_FILE="/var/lib/propstat/setup-wizard.resume"
 ps_licenseserver=""
 
 # ==============================================================================
@@ -147,6 +149,114 @@ ${PS_RED}${PS_BOLD}YOU AGREE TO THE LICENSE TERMS.${NC}
 EOF
 
 # ==========================================
+# Network Step and Resume
+# ==========================================
+
+# Over SSH, a new address ends this session in the middle of the setup.
+# run_network_step records that the setup reached this step; when the setup is
+# started again after reconnecting, it resumes with the steps that follow.
+
+# Configure the network; stop the setup if the change ends this session.
+run_network_step() {
+    install -d -m 755 "$(dirname "$RESUME_FILE")"
+    : > "$RESUME_FILE"
+    printf '\n%s\n' "Starting network configuration."
+    if /usr/bin/change-ip; then
+        network_rc=0
+    else
+        network_rc=$?
+    fi
+
+    # Over SSH, change-ip applies the change outside this session and waits
+    # for confirmation from a new connection: stop here and resume later.
+    if /usr/bin/change-ip --status >/dev/null 2>&1; then
+        log_notice "Setup paused for a network change over SSH."
+        printf '\n%s\n' \
+            "${PS_ORANGE}${PS_BOLD}The setup is paused.${NC}" \
+            "After reconnecting, continue it with:" \
+            "  sudo sh ${REPO_DIR}/ubuntu/application-setup-wizard.sh" \
+            "It confirms the new network configuration and finishes the remaining steps."
+        exit 0
+    fi
+
+    if [ "$network_rc" -ne 0 ]; then
+        printf '%s\n' "The network settings were not changed."
+        log_warning "Network configuration did not complete; continuing the setup."
+    fi
+}
+
+# The steps after the network configuration; also where a resumed setup starts.
+finish_setup() {
+    # Automatic Updates
+    confirm_continue -y \
+        -startmsg="Do you want to update your Ubuntu Server automatically?" \
+        on_no="echo 'The machine will not automatically update and reboot.'" \
+        on_yes="autoupdate"
+
+    rm -f "$RESUME_FILE"
+    log_info "PROPSTAT setup finished."
+    printf '%s\n' "You can now use the command propstatinstaller to launch the application installer."
+    printf '%s\n' "Use the command propstatinstaller to start an installation of a specific application."
+    exit 0
+}
+
+RESUMING=0
+if [ -f "$RESUME_FILE" ]; then
+    RESUMING=1
+    log_info "Resuming the setup after the network configuration."
+    printf '%s\n' "${PS_GREEN}${PS_BOLD}Resuming the setup after the network configuration.${NC}"
+fi
+
+# A network change made over SSH waits for confirmation and rolls back on its
+# own. Settle it first: a rollback during the setup would end this session.
+if [ -x /usr/bin/change-ip ] && /usr/bin/change-ip --status >/dev/null 2>&1; then
+    /usr/bin/change-ip --status || true
+    printf '%s\n' \
+        "1) Keep the new network configuration and continue" \
+        "2) Undo the change"
+    while true; do
+        printf '%s' "${PS_GREEN}${PS_BOLD}Choose an option (1-2): ${NC}"
+        read -r reply
+        case "$reply" in
+            1)
+                /usr/bin/change-ip --confirm
+                log_notice "Network change confirmed from the setup wizard."
+                break
+                ;;
+            2)
+                log_notice "Network change rolled back from the setup wizard."
+                /usr/bin/change-ip --rollback
+                printf '%s\n' "After reconnecting, run the setup again to continue."
+                exit 0
+                ;;
+            *)
+                printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please choose 1 or 2.${NC}"
+                ;;
+        esac
+    done
+elif [ "$RESUMING" -eq 1 ]; then
+    printf '%s\n' \
+        "The network change is no longer waiting for confirmation: it was confirmed already," \
+        "or it was rolled back because it was not confirmed in time."
+    /usr/bin/change-ip --list || true
+fi
+
+if [ "$RESUMING" -eq 1 ]; then
+    . /usr/bin/confirm_continue
+    RETRY_NETWORK=0
+    confirm_continue -n \
+        -startmsg="Do you want to change the network settings again?" \
+        -endmsg= \
+        msg_no="Keeping the current network configuration." \
+        on_no=":" \
+        on_yes="RETRY_NETWORK=1"
+    if [ "$RETRY_NETWORK" -eq 1 ]; then
+        run_network_step
+    fi
+    finish_setup
+fi
+
+# ==========================================
 # License Agreement Acceptance
 # ==========================================
 
@@ -284,6 +394,7 @@ if [ "$ACTION" = remove ]; then
         /usr/bin/timezone \
         /etc/cron.d/propstat-cf-ip
     rm -rf "$REPO_DIR"
+    rm -f "$RESUME_FILE"
     printf '%s\n' "The Propstat Applications and their scheduled tasks have been removed."
     log_notice "Propstat Scripts removed."
     exit 0
@@ -297,7 +408,7 @@ ${PS_GREEN}${PS_BOLD}Dependency Installation${NC}
 
 Following additional software will be installed to
 automate backups, updates and enable the use
-of some applications.
+of some applications this application requires.
 
 - git
 - rsync
@@ -421,6 +532,7 @@ if [ -z "$PUBLIC_IP" ]; then
         sed -n '1{s/^"//;s/"$//;p;}')
 fi
 
+CONFIGURE_NETWORK=0
 if [ -n "$PUBLIC_IP" ]; then
     printf 'Public IP: %s\n' "$PUBLIC_IP"
     confirm_continue -y \
@@ -428,25 +540,23 @@ if [ -n "$PUBLIC_IP" ]; then
         -endmsg= \
         msg_yes="Keeping the current network configuration." \
         msg_no="Starting network configuration." \
-        on_no="change-ip"
+        on_no="CONFIGURE_NETWORK=1"
 else
     printf '%s\n' "Public IP could not be determined."
     printf '%s\n' "If this service is accessible from the internet, please configure your network settings now."
 fi
 
+if [ "$CONFIGURE_NETWORK" -eq 0 ]; then
+    confirm_continue -n \
+        -startmsg="Do you want to configure your network settings?" \
+        -endmsg= \
+        on_no="echo 'No network settings will be changed.'" \
+        on_yes="CONFIGURE_NETWORK=1"
+fi
 
+# Over SSH, this pauses the setup until you reconnect and start it again.
+if [ "$CONFIGURE_NETWORK" -eq 1 ]; then
+    run_network_step
+fi
 
-confirm_continue -y \
-    -startmsg="Do you want to configure your network settings?" \
-    on_no="echo 'No settings have been changed.'" \
-    on_yes="change-ip"
-
-# Automatic Updates
-confirm_continue -y \
-    -startmsg="Do you want to update your Ubuntu Server automatically?" \
-    on_no="echo 'The machine will not automatically update and reboot.'" \
-    on_yes="autoupdate"
-
-printf '%s\n' "You can now use the command propstatinstaller to launch the application installer."
-printf '%s\n' "Use the command propstatinstaller to start an installation of a specific application."
-exit 0
+finish_setup

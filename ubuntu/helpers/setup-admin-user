@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# setup-admin-user — create a new user with password + SSH key,
+# then remove the template users "template-ubuntu" and "ubuntu-template".
+#
+# Install:  sudo install -m 0755 setup-admin-user /usr/local/bin/
+# Run:      sudo setup-admin-user
+
+# ==============================================================================
+# PROPSTAT COLOR PALETTE
+# ==============================================================================
+
+# CI COLORS
+PS_DARK_BLUE=$(printf '\033[38;2;0;40;85m')       # #002855
+PS_LIGHT_BLUE=$(printf '\033[38;2;94;147;219m')   # #5E93DB
+PS_GREY=$(printf '\033[38;2;63;68;68m')           # #3F4444
+PS_SKY_BLUE=$(printf '\033[38;2;221;229;237m')    # #DDE5ED
+
+# INTERFACE COLORS
+PS_RED=$(printf '\033[38;2;218;41;28m')            # #DA291C
+PS_ORANGE=$(printf '\033[38;2;253;170;99m')        # #FDAA63
+PS_YELLOW=$(printf '\033[38;2;250;224;83m')        # #FAE053
+PS_GREEN=$(printf '\033[38;2;92;170;127m')         # #5CAA7F
+
+# TERMINAL FORMATTING
+PS_BOLD=$(printf '\033[1m')
+PS_DIM=$(printf '\033[2m')
+NC=$(printf '\033[0m')
+
+# ==============================================================================
+# PROPSTAT LOGGING
+# ==============================================================================
+
+log_info() {
+    logger -t Propstat -p user.info "$1"
+}
+
+log_notice() {
+    logger -t Propstat -p user.notice "$1"
+}
+
+log_warning() {
+    logger -t Propstat -p user.warning "$1"
+}
+
+log_error() {
+    logger -t Propstat -p user.err "$1"
+}
+
+set -euo pipefail
+set +x                      # never trace (would print the password)
+umask 077
+
+TEMPLATE_USERS=("template-ubuntu" "ubuntu-template")
+
+die()  { echo "ERROR: $*" >&2; exit 1; }
+info() { echo "==> $*"; }
+
+# --- Must run as root (re-exec through sudo if not) ---------------------------
+if [[ $EUID -ne 0 ]]; then
+    exec sudo -- "$0" "$@"
+fi
+[[ -t 0 ]] || die "Run this interactively from a terminal."
+
+# ==========================================
+# LOGO
+# ==========================================
+cat << EOF
+
+=========================================================
+
+            ${PS_DARK_BLUE}${PS_BOLD}ii${PS_LIGHT_BLUE}%%%%%%%             ${PS_DARK_BLUE}i${PS_LIGHT_BLUE}%%%%%%%${NC}           
+           ${PS_DARK_BLUE}${PS_BOLD}iiii${PS_LIGHT_BLUE}%%%%%%%           ${PS_DARK_BLUE}iii${PS_LIGHT_BLUE}%%%%%%%${NC}          
+          ${PS_DARK_BLUE}${PS_BOLD}iiiiii${PS_LIGHT_BLUE}%%%%%%%         ${PS_DARK_BLUE}iiiii${PS_LIGHT_BLUE}%%%%%%%${NC}         
+         ${PS_DARK_BLUE}${PS_BOLD}iiiiiii ${PS_LIGHT_BLUE}%%%%%%%       ${PS_DARK_BLUE}iiiiii ${PS_LIGHT_BLUE}%%%%%%%${NC}        
+        ${PS_DARK_BLUE}${PS_BOLD}iiiiiii   ${PS_LIGHT_BLUE}%%%%%%%    ${PS_DARK_BLUE}iiiiiii   ${PS_LIGHT_BLUE}%%%%%%%${NC}       
+       ${PS_DARK_BLUE}${PS_BOLD}iiiiiii     ${PS_LIGHT_BLUE}%%%%%%%  ${PS_DARK_BLUE}iiiiiii     ${PS_LIGHT_BLUE}%%%%%%%${NC}      
+      ${PS_DARK_BLUE}${PS_BOLD}iiiiiii       ${PS_LIGHT_BLUE}%%%%%%%${PS_DARK_BLUE}iiiiii        ${PS_LIGHT_BLUE}%%%%%%%${NC}     
+     ${PS_DARK_BLUE}${PS_BOLD}iiiiiii         ${PS_LIGHT_BLUE}%%%%%%%${PS_DARK_BLUE}iiii          ${PS_LIGHT_BLUE}%%%%%%%${NC}    
+    ${PS_DARK_BLUE}${PS_BOLD}iiiiiii           ${PS_LIGHT_BLUE}%%%%%%%${PS_DARK_BLUE}ii            ${PS_LIGHT_BLUE}%%%%%%%${NC}   
+   ${PS_DARK_BLUE}${PS_BOLD}iiiiiiiiiiiiiiiiiiii${PS_LIGHT_BLUE}%%%%%%*%%%%%%%%%%%%%%%%%%%%%${NC}  
+  ${PS_DARK_BLUE}${PS_BOLD}iiiiiiiiiiiiiiiiiiiiii${PS_LIGHT_BLUE}%%%%%%%%%%%%%%%%%%%%%%%%%%%%${NC}
+ ${PS_DARK_BLUE}${PS_BOLD}iiiiiiiiiiiiiiiiiiiiiiii${PS_LIGHT_BLUE}%%%%%%%%%%%%%%%%%%%%%%%%%%%%${NC}
+                                                   
+${PS_DARK_BLUE}${PS_BOLD}iiiii  iiiiii iiiiii  iiiii  iiiiii iiiiii  iii  iiiiii${NC}
+${PS_DARK_BLUE}${PS_BOLD}ii  ii ii  ii ii  ii  ii  ii  ii     ii    ii ii   ii${NC}  
+${PS_DARK_BLUE}${PS_BOLD}iiiii  iiiiii ii  ii  iiiii     ii   ii   iiiiiii  ii${NC}  
+${PS_DARK_BLUE}${PS_BOLD}ii     ii  ii iiiiii  ii     iiiiii  ii   ii   ii  ii${NC}  
+
+=========================================================
+${PS_GREEN}${PS_BOLD}Cloud Init Template User Reset${NC}
+=========================================================
+
+Non-Commercial use is free of charge, please consult our
+license for commercial use.
+Please use the following link to view the license:
+https://github.com/propstat/server-templates?tab=License-1-ov-file
+
+=========================================================
+
+${PS_RED}${PS_BOLD}YOU ARE DOWNLOADING MATERIAL COVERED BY COPYRIGHT AND${NC}
+${PS_RED}${PS_BOLD}LICENSED UNDER THE PROPSTAT LICENSE. IF YOU CONTINUE${NC}
+${PS_RED}${PS_BOLD}YOU AGREE TO THE LICENSE TERMS.${NC}
+
+=========================================================
+
+EOF
+
+# --- Username -----------------------------------------------------------------
+while true; do
+    read -r -p "New username: " NEW_USER
+    if [[ ! $NEW_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        echo "Invalid name (lowercase letters, digits, _ or -, max 32 chars, must not start with a digit)."
+        continue
+    fi
+    if id "$NEW_USER" &>/dev/null; then
+        echo "User '$NEW_USER' already exists."
+        continue
+    fi
+    for t in "${TEMPLATE_USERS[@]}"; do
+        [[ $NEW_USER == "$t" ]] && { echo "That name is on the delete list."; continue 2; }
+    done
+    break
+done
+
+# --- Password (silent, confirmed, never echoed or put on a command line) ------
+while true; do
+    read -r -s -p "Password for $NEW_USER: " PW1; echo
+    read -r -s -p "Repeat password: " PW2; echo
+    if [[ -z $PW1 ]]; then
+        echo "Password must not be empty."
+    elif [[ $PW1 != "$PW2" ]]; then
+        echo "Passwords do not match."
+    else
+        break
+    fi
+done
+unset PW2
+
+# --- Sudo rights --------------------------------------------------------------
+read -r -p "Add $NEW_USER to the sudo group? [Y/n] " ans
+ADD_SUDO=1
+[[ $ans =~ ^[Nn] ]] && ADD_SUDO=0
+
+# --- Create user --------------------------------------------------------------
+info "Creating user $NEW_USER"
+useradd -m -s /bin/bash "$NEW_USER"
+# chpasswd reads from stdin: password never appears in ps, argv or logs
+printf '%s:%s\n' "$NEW_USER" "$PW1" | chpasswd
+unset PW1
+[[ $ADD_SUDO -eq 1 ]] && usermod -aG sudo "$NEW_USER" && info "Added $NEW_USER to sudo"
+
+# --- SSH public key -----------------------------------------------------------
+HOME_DIR=$(getent passwd "$NEW_USER" | cut -d: -f6)
+SSH_DIR="$HOME_DIR/.ssh"
+AUTH_KEYS="$SSH_DIR/authorized_keys"
+
+KEY_RE='^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[[:space:]]+[A-Za-z0-9+/=]+'
+
+fetch_url() {
+    if command -v curl &>/dev/null; then
+        curl -fsSL --max-time 15 "$1"
+    elif command -v wget &>/dev/null; then
+        wget -qO- --timeout=15 "$1"
+    else
+        die "Neither curl nor wget is installed (apt install curl)."
+    fi
+}
+
+KEY_ADDED=0
+while true; do
+    read -r -p "GitHub username to import SSH keys from (empty to skip): " GH_USER
+    if [[ -z $GH_USER ]]; then
+        echo "No key added."
+        break
+    fi
+    if [[ ! $GH_USER =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,38})$ ]]; then
+        echo "Invalid GitHub username."
+        continue
+    fi
+
+    info "Fetching https://github.com/$GH_USER.keys"
+    if ! RAW_KEYS=$(fetch_url "https://github.com/$GH_USER.keys"); then
+        echo "Could not fetch keys (no network, or user does not exist)."
+        continue
+    fi
+
+    VALID_KEYS=()
+    while IFS= read -r line; do
+        [[ -z $line ]] && continue
+        [[ $line =~ $KEY_RE ]] || continue
+        if command -v ssh-keygen &>/dev/null; then
+            ssh-keygen -l -f /dev/stdin <<<"$line" &>/dev/null || continue
+        fi
+        VALID_KEYS+=("$line github:$GH_USER")
+    done <<<"$RAW_KEYS"
+
+    if [[ ${#VALID_KEYS[@]} -eq 0 ]]; then
+        echo "GitHub user '$GH_USER' has no valid public SSH keys."
+        continue
+    fi
+
+    echo "Found ${#VALID_KEYS[@]} key(s) for github:$GH_USER:"
+    for k in "${VALID_KEYS[@]}"; do
+        if command -v ssh-keygen &>/dev/null; then
+            echo "  $(ssh-keygen -l -f /dev/stdin <<<"$k")"
+        else
+            echo "  ${k:0:60}..."
+        fi
+    done
+    read -r -p "Add these keys for $NEW_USER? [Y/n] " ok
+    if [[ $ok =~ ^[Nn] ]]; then
+        continue
+    fi
+
+    install -d -m 700 -o "$NEW_USER" -g "$NEW_USER" "$SSH_DIR"
+    touch "$AUTH_KEYS"
+    for k in "${VALID_KEYS[@]}"; do
+        grep -qxF "$k" "$AUTH_KEYS" || printf '%s\n' "$k" >> "$AUTH_KEYS"
+    done
+    chown "$NEW_USER:$NEW_USER" "$AUTH_KEYS"
+    chmod 600 "$AUTH_KEYS"
+    KEY_ADDED=1
+    info "Keys added to $AUTH_KEYS"
+    read -r -p "Import keys from another GitHub user? [y/N] " more
+    [[ $more =~ ^[Yy] ]] || break
+done
+
+# --- Safety check before deleting the template users --------------------------
+if [[ $ADD_SUDO -eq 0 ]]; then
+    echo "WARNING: $NEW_USER has no sudo rights. Deleting the template users may leave no admin account."
+fi
+[[ $KEY_ADDED -eq 0 ]] && echo "WARNING: no SSH key was added for $NEW_USER."
+read -r -p "Delete users ${TEMPLATE_USERS[*]} now? [y/N] " ans
+[[ $ans =~ ^[Yy] ]] || { info "Skipped deletion. Done."; exit 0; }
+
+# --- Delete template users ----------------------------------------------------
+CALLER="${SUDO_USER:-}"
+for t in "${TEMPLATE_USERS[@]}"; do
+    if ! id "$t" &>/dev/null; then
+        info "User $t does not exist, skipping"
+        continue
+    fi
+    if [[ $t == "$CALLER" ]]; then
+        # Deleting ourselves would kill this session mid-run: hand it to systemd,
+        # which runs it once, outside this session, 30 seconds from now.
+        command -v systemd-run &>/dev/null || die "systemd-run not found; delete $t manually as $NEW_USER."
+        systemd-run --quiet --collect --unit="delete-user-$t" --on-active=30s \
+            /bin/sh -c "loginctl terminate-user '$t' 2>/dev/null; pkill -KILL -u '$t'; sleep 2; userdel -r '$t' || userdel '$t'; rm -f '/etc/sudoers.d/$t' '/etc/sudoers.d/90-cloud-init-users-$t'"
+        SELF_DELETE=1
+        info "Scheduled deletion of $t in 30 seconds (systemd unit delete-user-$t)"
+        continue
+    fi
+    info "Deleting $t"
+    pkill -KILL -u "$t" 2>/dev/null || true
+    sleep 1
+    userdel -r "$t" 2>/dev/null || userdel "$t"
+    rm -f "/etc/sudoers.d/$t" "/etc/sudoers.d/90-cloud-init-users-$t" 2>/dev/null || true
+done
+
+if [[ ${SELF_DELETE:-0} -eq 1 ]]; then
+    info "Done. This session will be terminated in ~30 seconds."
+    info "Then log in as:  ssh $NEW_USER@$(hostname -I | awk '{print $1}')"
+else
+    info "Done. Test the login before closing this session:  ssh $NEW_USER@$(hostname -I | awk '{print $1}')"
+fi

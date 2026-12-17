@@ -55,6 +55,27 @@ TEMPLATE_USERS=("template-ubuntu" "ubuntu-template")
 die()  { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
 
+# The user who invoked this script through sudo.
+CALLER="${SUDO_USER:-}"
+
+# End the login session this script runs in. The session is read from the
+# process's cgroup (session-N.scope), which sudo does not change; if it can't be
+# found, all sessions of the calling user are ended instead.
+logout_caller() {
+    if [[ -z $CALLER || $CALLER == root ]]; then
+        info "Not running from a user login through sudo; skipping logout."
+        return 0
+    fi
+    local sid
+    sid=$(sed -n 's|.*/session-\([^/]*\)\.scope$|\1|p' /proc/self/cgroup | head -n 1)
+    info "Logging out $CALLER"
+    if [[ -n $sid ]]; then
+        loginctl terminate-session "$sid"
+    else
+        loginctl terminate-user "$CALLER"
+    fi
+}
+
 # --- Must run as root (re-exec through sudo if not) ---------------------------
 if [[ $EUID -ne 0 ]]; then
     exec sudo -- "$0" "$@"
@@ -231,10 +252,13 @@ if [[ $ADD_SUDO -eq 0 ]]; then
 fi
 [[ $KEY_ADDED -eq 0 ]] && echo "WARNING: no SSH key was added for $NEW_USER."
 read -r -p "Delete users ${TEMPLATE_USERS[*]} now? [y/N] " ans
-[[ $ans =~ ^[Yy] ]] || { info "Skipped deletion. Done."; exit 0; }
+if [[ ! $ans =~ ^[Yy] ]]; then
+    info "Skipped deletion. Done."
+    logout_caller
+    exit 0
+fi
 
 # --- Delete template users ----------------------------------------------------
-CALLER="${SUDO_USER:-}"
 for t in "${TEMPLATE_USERS[@]}"; do
     if ! id "$t" &>/dev/null; then
         info "User $t does not exist, skipping"
@@ -258,8 +282,7 @@ for t in "${TEMPLATE_USERS[@]}"; do
 done
 
 if [[ ${SELF_DELETE:-0} -eq 1 ]]; then
-    info "Done. This session will be terminated in ~30 seconds."
-    info "Then log in as:  ssh $NEW_USER@$(hostname -I | awk '{print $1}')"
-else
-    info "Done. Test the login before closing this session:  ssh $NEW_USER@$(hostname -I | awk '{print $1}')"
+    info "Done. $CALLER will be deleted in ~30 seconds."
 fi
+info "Log in again as:  ssh $NEW_USER@$(hostname -I | awk '{print $1}')"
+logout_caller

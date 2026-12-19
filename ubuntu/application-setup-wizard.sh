@@ -149,6 +149,63 @@ ${PS_RED}${PS_BOLD}YOU AGREE TO THE LICENSE TERMS.${NC}
 EOF
 
 # ==========================================
+# License Agreement Acceptance
+# ==========================================
+
+log_info "Requesting acceptance of the Propstat License."
+
+while true; do
+    printf "${PS_GREEN}${PS_BOLD}Do you accept the license terms? [y/n]: ${NC}"
+    read -r reply
+
+    case "$reply" in
+        y|Y|yes|YES|Yes)
+            printf '%s\n' "${PS_GREEN}${PS_BOLD}You have accepted the license terms.${NC}"
+            log_info "PROPSTAT License accepted."
+            break
+            ;;
+        n|N|no|NO|No)
+            printf '%s\n' "${PS_RED}${PS_BOLD}Installation aborted.${NC}"
+            log_error "PROPSTAT License rejected and installation aborted."
+            exit 0
+            ;;
+        *)
+            printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please try again.${NC}"
+            log_error "PROPSTAT License wrong option selected."
+            ;;
+    esac
+done
+
+# ==========================================
+# Accept the Privacy Policy
+# ==========================================
+
+log_info "Requesting acceptance of the Propstat Privacy Policy."
+
+while true; do
+    printf "${PS_GREEN}${PS_BOLD}Do you accept the privacy policy? [y/n]: ${NC}"
+    printf "${PS_GREY}${PS_BOLD}https://propstat.org/privacy/ ${NC}"
+    read -r reply
+
+    case "$reply" in
+        y|Y|yes|YES|Yes)
+            printf '%s\n' "${PS_GREEN}${PS_BOLD}You have accepted the privacy policy.${NC}"
+            log_info "PROPSTAT Privacy Policy accepted."
+            break
+            ;;
+        n|N|no|NO|No)
+            printf '%s\n' "${PS_RED}${PS_BOLD}Installation aborted.${NC}"
+            log_error "PROPSTAT Privacy Policy rejected and installation aborted."
+            exit 0
+            ;;
+        *)
+            printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please try again.${NC}"
+            log_error "PROPSTAT Privacy Policy wrong option selected."
+            ;;
+    esac
+done
+
+# ==========================================
 # Network Step and Resume
 # ==========================================
 
@@ -257,63 +314,6 @@ if [ "$RESUMING" -eq 1 ]; then
 fi
 
 # ==========================================
-# License Agreement Acceptance
-# ==========================================
-
-log_info "Requesting acceptance of the Propstat License."
-
-while true; do
-    printf "${PS_GREEN}${PS_BOLD}Do you accept the license terms? [y/n]: ${NC}"
-    read -r reply
-
-    case "$reply" in
-        y|Y|yes|YES|Yes)
-            printf '%s\n' "${PS_GREEN}${PS_BOLD}You have accepted the license terms.${NC}"
-            log_info "PROPSTAT License accepted."
-            break
-            ;;
-        n|N|no|NO|No)
-            printf '%s\n' "${PS_RED}${PS_BOLD}Installation aborted.${NC}"
-            log_error "PROPSTAT License rejected and installation aborted."
-            exit 0
-            ;;
-        *)
-            printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please try again.${NC}"
-            log_error "PROPSTAT License wrong option selected."
-            ;;
-    esac
-done
-
-# ==========================================
-# Accept the Privacy Policy
-# ==========================================
-
-log_info "Requesting acceptance of the Propstat Privacy Policy."
-
-while true; do
-    printf "${PS_GREEN}${PS_BOLD}Do you accept the privacy policy? [y/n]: ${NC}"
-    printf "${PS_GREY}${PS_BOLD}https://propstat.org/privacy/ ${NC}"
-    read -r reply
-
-    case "$reply" in
-        y|Y|yes|YES|Yes)
-            printf '%s\n' "${PS_GREEN}${PS_BOLD}You have accepted the privacy policy.${NC}"
-            log_info "PROPSTAT Privacy Policy accepted."
-            break
-            ;;
-        n|N|no|NO|No)
-            printf '%s\n' "${PS_RED}${PS_BOLD}Installation aborted.${NC}"
-            log_error "PROPSTAT Privacy Policy rejected and installation aborted."
-            exit 0
-            ;;
-        *)
-            printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please try again.${NC}"
-            log_error "PROPSTAT Privacy Policy wrong option selected."
-            ;;
-    esac
-done
-
-# ==========================================
 # Wizard Start
 # ==========================================
 
@@ -394,7 +394,7 @@ if [ "$ACTION" = remove ]; then
         /usr/bin/timezone \
         /etc/cron.d/propstat-cf-ip
     rm -rf "$REPO_DIR"
-    rm -f "$RESUME_FILE"
+    rm -f "$RESUME_FILE" /etc/apt/apt.conf.d/60propstat-autoupdate
     printf '%s\n' "The Propstat Applications and their scheduled tasks have been removed."
     log_notice "Propstat Scripts removed."
     exit 0

@@ -3,26 +3,33 @@ set -eu
 
 # Configure automatic updates with Ubuntu's unattended-upgrades and its own
 # systemd timers (apt-daily.timer, apt-daily-upgrade.timer). No timer of our own.
+#
+# All settings live in one file that sorts after 20auto-upgrades,
+# 50unattended-upgrades and cloud-init's 52unattended-upgrades-local, so its
+# values take precedence. APT merges lists across files, so the mode is changed
+# by rewriting this file, never by adding another one.
 
 CONFIG_FILE="/etc/apt/apt.conf.d/60propstat-autoupdate"
 CONFIG_MARKER="// Managed by Propstat autoupdate.sh"
 APT_TIMERS="apt-daily.timer apt-daily-upgrade.timer"
-
-# The timer this helper used to install; removed when found.
-LEGACY_NAME="propstat-autoupdate"
-LEGACY_SERVICE="/etc/systemd/system/${LEGACY_NAME}.service"
-LEGACY_TIMER="/etc/systemd/system/${LEGACY_NAME}.timer"
+DEFAULT_REBOOT_TIME="04:00"
 
 usage() {
     printf '%s\n' \
-        "Usage: $0 [--frequency daily|weekly] [--time HH:MM]" \
+        "Usage: $0 [securityonly|allpackages] [--reboot-time HH:MM]" \
         "       $0 --status" \
         "       $0 --help" \
         "" \
-        "Configure automatic updates with unattended-upgrades." \
-        "Updates are installed by Ubuntu's apt-daily-upgrade.timer; the machine reboots" \
-        "at the given local time (24-hour HH:MM) only when an update requires it." \
-        "Omitted options are requested interactively."
+        "Configure daily automatic updates with unattended-upgrades." \
+        "" \
+        "  securityonly   Install security updates from Ubuntu (Ubuntu's default)." \
+        "  allpackages    Install all updates from every configured APT source," \
+        "                 including third-party repositories." \
+        "" \
+        "  --reboot-time  Local time (24-hour HH:MM) for reboots after updates that" \
+        "                 require one. Default: ${DEFAULT_REBOOT_TIME}." \
+        "" \
+        "Without a mode, it is asked interactively."
 }
 
 fail() {
@@ -30,26 +37,39 @@ fail() {
     exit 1
 }
 
+valid_time() {
+    case $1 in
+        [0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Print the effective value of an APT setting, or nothing if it is unset.
 apt_value() {
     apt-config shell VALUE "$1" 2>/dev/null | sed -n "s/^VALUE='\(.*\)'$/\1/p"
 }
 
+current_mode() {
+    if [ -f "$CONFIG_FILE" ]; then
+        sed -n 's|^// Mode: ||p' "$CONFIG_FILE"
+    else
+        printf '%s\n' "not configured by Propstat (Ubuntu default: securityonly)"
+    fi
+}
+
 show_status() {
     printf '%s\n' "Automatic update settings:"
-    printf '  %-40s %s\n' \
-        "Package list update interval (days):" "$(apt_value APT::Periodic::Update-Package-Lists)" \
-        "Unattended upgrade interval (days):" "$(apt_value APT::Periodic::Unattended-Upgrade)" \
+    printf '  %-34s %s\n' \
+        "Mode:" "$(current_mode)" \
+        "Package list update (days):" "$(apt_value APT::Periodic::Update-Package-Lists)" \
+        "Unattended upgrade (days):" "$(apt_value APT::Periodic::Unattended-Upgrade)" \
         "Automatic reboot:" "$(apt_value Unattended-Upgrade::Automatic-Reboot)" \
         "Reboot time:" "$(apt_value Unattended-Upgrade::Automatic-Reboot-Time)"
     for timer in $APT_TIMERS; do
-        printf '  %-40s %s, %s\n' "${timer}:" \
+        printf '  %-34s %s, %s\n' "${timer}:" \
             "$(systemctl is-enabled "$timer" 2>/dev/null || true)" \
             "$(systemctl is-active "$timer" 2>/dev/null || true)"
     done
-    if [ -e "$CONFIG_FILE" ]; then
-        printf '  %-40s %s\n' "Propstat settings file:" "$CONFIG_FILE"
-    fi
 }
 
 # True when unattended-upgrades is installed, enabled and its timers run.
@@ -63,52 +83,26 @@ already_enabled() {
     done
 }
 
-remove_legacy_timer() {
-    if [ -e "$LEGACY_TIMER" ] || [ -e "$LEGACY_SERVICE" ]; then
-        systemctl disable --now "${LEGACY_NAME}.timer" 2>/dev/null || true
-        rm -f "$LEGACY_TIMER" "$LEGACY_SERVICE" \
-            "/var/lib/systemd/timers/stamp-${LEGACY_NAME}.timer"
-        systemctl daemon-reload
-        printf '%s\n' "Removed the old ${LEGACY_NAME} timer; unattended-upgrades replaces it."
-    fi
-}
-
-become_root() {
-    if [ "$(id -u)" -ne 0 ]; then
-        command -v sudo >/dev/null 2>&1 || fail "Root privileges are required; sudo was not found."
-        printf '%s\n' "Root privileges are required; requesting sudo." >&2
-        sudo -v || fail "Could not authenticate with sudo."
-        exec sudo -n -- "$0" "$@"
-    fi
-}
-
-FREQUENCY=
-TIME=
+MODE=
+REBOOT_TIME=
 
 while [ "$#" -gt 0 ]; do
     case $1 in
-        --frequency)
-            [ "$#" -ge 2 ] || fail "--frequency requires daily or weekly."
-            [ -z "$FREQUENCY" ] || fail "--frequency may only be specified once."
-            FREQUENCY=$2
-            shift 2
+        securityonly|allpackages)
+            [ -z "$MODE" ] || fail "Only one mode may be given."
+            MODE=$1
+            shift
             ;;
-        --time)
-            [ "$#" -ge 2 ] || fail "--time requires a time in HH:MM format."
-            [ -z "$TIME" ] || fail "--time may only be specified once."
-            TIME=$2
+        --reboot-time)
+            [ "$#" -ge 2 ] || fail "--reboot-time requires a time in HH:MM format."
+            [ -z "$REBOOT_TIME" ] || fail "--reboot-time may only be given once."
+            valid_time "$2" || fail "Reboot time must use 24-hour HH:MM format, for example 04:00."
+            REBOOT_TIME=$2
             shift 2
             ;;
         --status)
             [ "$#" -eq 1 ] || fail "--status cannot be combined with other options."
             show_status
-            exit 0
-            ;;
-        --run)
-            # Called by the old timer: remove it instead of upgrading and rebooting.
-            [ "$#" -eq 1 ] || fail "Unexpected arguments for --run."
-            become_root "$@"
-            remove_legacy_timer
             exit 0
             ;;
         --help|-h)
@@ -117,86 +111,68 @@ while [ "$#" -gt 0 ]; do
             exit 0
             ;;
         *)
-            fail "Unknown option: $1"
+            fail "Unknown argument: $1 (see --help)"
             ;;
     esac
 done
 
-if [ -n "$FREQUENCY" ]; then
-    case $FREQUENCY in
-        daily|weekly) ;;
-        *) fail "Frequency must be daily or weekly." ;;
-    esac
+if [ "$(id -u)" -ne 0 ]; then
+    command -v sudo >/dev/null 2>&1 || fail "Root privileges are required; sudo was not found."
+    printf '%s\n' "Root privileges are required; requesting sudo." >&2
+    sudo -v || fail "Could not authenticate with sudo."
+    set --
+    [ -z "$MODE" ] || set -- "$MODE"
+    [ -z "$REBOOT_TIME" ] || set -- "$@" --reboot-time "$REBOOT_TIME"
+    exec sudo -n -- "$0" "$@"
 fi
 
-if [ -n "$TIME" ]; then
-    case $TIME in
-        [0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;;
-        *) fail "Time must use 24-hour HH:MM format, for example 03:30." ;;
-    esac
-fi
-
-# Re-run through sudo with the options given so far.
-set --
-[ -z "$FREQUENCY" ] || set -- "$@" --frequency "$FREQUENCY"
-[ -z "$TIME" ] || set -- "$@" --time "$TIME"
-become_root "$@"
-
-for command_name in apt-config apt-get dpkg-query systemctl install sed grep; do
+for command_name in apt-config apt-get dpkg-query systemctl install sed grep mktemp readlink dirname; do
     command -v "$command_name" >/dev/null 2>&1 ||
         fail "Required command not found: $command_name"
 done
 
-remove_legacy_timer
+if [ -e "$CONFIG_FILE" ] && ! grep -Fxq "$CONFIG_MARKER" "$CONFIG_FILE"; then
+    fail "Refusing to overwrite an unmanaged file: $CONFIG_FILE"
+fi
 
-# Keep an existing setup (for example from cloud-init) unless asked to change it.
-if already_enabled && { [ -z "$FREQUENCY" ] || [ -z "$TIME" ]; }; then
-    printf '%s\n' "Automatic updates with unattended-upgrades are already enabled."
-    show_status
-    printf '%s' "Change these settings? [y/N]: "
-    if ! IFS= read -r answer; then
-        answer=
+if [ -z "$MODE" ]; then
+    # Keep an existing setup (for example from cloud-init) unless asked to change it.
+    if already_enabled; then
+        printf '%s\n' "Automatic updates with unattended-upgrades are already enabled."
+        show_status
+        printf '%s' "Change these settings? [y/N]: "
+        IFS= read -r answer || answer=
+        case $answer in
+            [yY]|[yY][eE][sS]) ;;
+            *) printf '%s\n' "Keeping the current settings."; exit 0 ;;
+        esac
     fi
-    case $answer in
-        [yY]|[yY][eE][sS]) ;;
-        *) printf '%s\n' "Keeping the current settings."; exit 0 ;;
-    esac
+
+    # confirm_continue.sh sits next to this script (also when run through the
+    # /usr/bin/autoupdate link).
+    # shellcheck source=SCRIPTDIR/confirm_continue.sh
+    . "$(dirname "$(readlink -f "$0")")/confirm_continue.sh"
+    confirm_continue -n \
+        -startmsg="Install all package updates automatically, from every APT source including third-party ones? Answer no to install only security updates from Ubuntu." \
+        msg_prompt="All packages? [y/N]: " \
+        -endmsg= \
+        msg_yes="Selected: all packages (allpackages)." \
+        msg_no="Selected: security updates only (securityonly)." \
+        on_yes="MODE=allpackages" \
+        on_no="MODE=securityonly"
+
+    if [ -z "$REBOOT_TIME" ]; then
+        while :; do
+            printf '%s' "Reboot time after updates that require one [${DEFAULT_REBOOT_TIME}]: "
+            IFS= read -r REBOOT_TIME || REBOOT_TIME=
+            [ -n "$REBOOT_TIME" ] || REBOOT_TIME=$DEFAULT_REBOOT_TIME
+            valid_time "$REBOOT_TIME" && break
+            printf '%s\n' "Invalid time. Use 24-hour HH:MM format, for example 04:00." >&2
+        done
+    fi
 fi
 
-if [ -z "$FREQUENCY" ]; then
-    while :; do
-        printf '%s\n' \
-            "Choose how often updates are installed:" \
-            "  1) daily" \
-            "  2) weekly"
-        printf '%s' "Frequency [1/2]: "
-        IFS= read -r FREQUENCY || fail "Could not read the update frequency from input."
-        case $FREQUENCY in
-            1|daily) FREQUENCY=daily; break ;;
-            2|weekly) FREQUENCY=weekly; break ;;
-            *) printf '%s\n' "Please enter 1 (daily) or 2 (weekly)." >&2 ;;
-        esac
-    done
-fi
-
-if [ -z "$TIME" ]; then
-    while :; do
-        printf '%s\n' \
-            "Enter the local time for reboots after updates that require one," \
-            "in 24-hour HH:MM format, for example 03:30."
-        printf '%s' "Reboot time [HH:MM]: "
-        IFS= read -r TIME || fail "Could not read the reboot time from input."
-        case $TIME in
-            [0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) break ;;
-            *) printf '%s\n' "Invalid time. Use 24-hour HH:MM format, for example 03:30." >&2 ;;
-        esac
-    done
-fi
-
-case $FREQUENCY in
-    daily) INTERVAL=1 ;;
-    weekly) INTERVAL=7 ;;
-esac
+[ -n "$REBOOT_TIME" ] || REBOOT_TIME=$DEFAULT_REBOOT_TIME
 
 if ! dpkg-query -W -f='${Status}' unattended-upgrades 2>/dev/null | grep -q "ok installed"; then
     printf '%s\n' "Installing unattended-upgrades."
@@ -204,24 +180,54 @@ if ! dpkg-query -W -f='${Status}' unattended-upgrades 2>/dev/null | grep -q "ok 
     DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades
 fi
 
-if [ -e "$CONFIG_FILE" ] && ! grep -Fxq "$CONFIG_MARKER" "$CONFIG_FILE"; then
-    fail "Refusing to overwrite an unmanaged file: $CONFIG_FILE"
-fi
-
-# Sorts after 20auto-upgrades, 50unattended-upgrades and cloud-init's
-# 52unattended-upgrades-local, so these values take precedence.
 TMP_FILE=$(mktemp) || fail "Could not create a temporary file."
 trap 'rm -f "$TMP_FILE"' EXIT
-cat > "$TMP_FILE" <<EOF
+
+{
+    cat <<EOF
 ${CONFIG_MARKER}
+// Mode: ${MODE}
+
+// Refresh package lists, download and install updates daily; clean the cache weekly.
 APT::Periodic::Update-Package-Lists "1";
-APT::Periodic::Unattended-Upgrade "${INTERVAL}";
+APT::Periodic::Download-Upgradeable-Packages "1";
+APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
+EOF
+
+    # securityonly adds no origins: Ubuntu's 50unattended-upgrades already
+    # allows the security pockets (and ESM, when enabled).
+    if [ "$MODE" = allpackages ]; then
+        cat <<'EOF'
+
+// Allow updates from every configured APT source: Ubuntu's -updates pocket and
+// third-party repositories. Versions are still chosen by APT's pinning, so
+// sources such as -backports and -proposed are only used if pinned to be.
+Unattended-Upgrade::Origins-Pattern {
+    "origin=*";
+};
+
+// Packages to hold back, as regular expressions, for example:
+//   "^postgresql";
+//   "^podman";
+Unattended-Upgrade::Package-Blacklist {
+};
+EOF
+    fi
+
+    cat <<EOF
+
+// Remove kernels and dependencies that are no longer needed.
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+
+// Reboot only when an update requires it, at the given local time.
 Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
-Unattended-Upgrade::Automatic-Reboot-Time "${TIME}";
-Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Automatic-Reboot-Time "${REBOOT_TIME}";
 EOF
+} > "$TMP_FILE"
+
 install -o root -g root -m 644 "$TMP_FILE" "$CONFIG_FILE" ||
     fail "Could not write $CONFIG_FILE."
 
@@ -231,4 +237,4 @@ systemctl enable --now $APT_TIMERS ||
 
 printf '\n%s\n' "Automatic updates are configured with unattended-upgrades."
 show_status
-printf '%s\n' "The machine reboots at ${TIME} local time only after an update that requires a reboot."
+printf '%s\n' "To see what the next run would install: sudo unattended-upgrade --dry-run --debug"

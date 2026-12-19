@@ -167,27 +167,111 @@ INTERFACES=$(ip -o link show | awk -F': ' '$2 != "lo" { sub(/@.*/, "", $2); prin
 
 printf '%s\n' "Available interface names:"
 printf '%s\n' "$INTERFACES" | sed 's/^/  /'
-printf '%s' "Adapter to configure: "
-if ! IFS= read -r INTERFACE; then
-    fail "Could not read the adapter name."
-fi
+# --- Input validation ----------------------------------------------------------
+# Invalid input is asked for again; only end of input (Ctrl-D) aborts.
 
-case $INTERFACE in
-    ""|*[!a-zA-Z0-9_.-]*)
-        fail "Invalid adapter name: $INTERFACE"
-        ;;
-esac
+# Usage: is_number_up_to VALUE MAX
+is_number_up_to() {
+    case $1 in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 3 ] && [ "$1" -le "$2" ]
+}
 
-if ! printf '%s\n' "$INTERFACES" | grep -Fxq "$INTERFACE"; then
-    fail "Adapter not found: $INTERFACE"
-fi
+is_ipv4() {
+    case $1 in
+        ""|*[!0-9.]*|.*|*.|*..*) return 1 ;;
+    esac
+    old_ifs=$IFS
+    IFS=.
+    # shellcheck disable=SC2086 # split on dots on purpose
+    set -- $1
+    IFS=$old_ifs
+    [ "$#" -eq 4 ] || return 1
+    for octet in "$@"; do
+        is_number_up_to "$octet" 255 || return 1
+    done
+}
 
-if [ -d "/sys/class/net/${INTERFACE}/wireless" ]; then
-    fail "Wireless adapters are not supported by this helper."
-fi
-if [ ! -e "/sys/class/net/${INTERFACE}/device" ]; then
-    fail "Only physical Ethernet adapters are supported; $INTERFACE does not appear to be one."
-fi
+# Accepts full and compressed (::) notation, without an embedded IPv4 part.
+is_ipv6() {
+    case $1 in
+        ""|*[!0-9a-fA-F:]*|*:::*|*::*::*) return 1 ;;
+        *:*:*) ;;
+        *) return 1 ;;
+    esac
+    old_ifs=$IFS
+    IFS=:
+    # shellcheck disable=SC2086 # split on colons on purpose
+    set -- $1
+    IFS=$old_ifs
+    [ "$#" -le 8 ] || return 1
+    for group in "$@"; do
+        [ "${#group}" -le 4 ] || return 1
+    done
+}
+
+is_ipv4_cidr() {
+    case $1 in */*) ;; *) return 1 ;; esac
+    is_ipv4 "${1%/*}" && is_number_up_to "${1#*/}" 32
+}
+
+is_ipv6_cidr() {
+    case $1 in */*) ;; *) return 1 ;; esac
+    is_ipv6 "${1%/*}" && is_number_up_to "${1#*/}" 128
+}
+
+# Comma-separated IPv4 or IPv6 addresses; spaces are ignored.
+is_dns_list() {
+    list=$(printf '%s' "$1" | tr -d ' ')
+    case $list in
+        ""|,*|*,|*,,*) return 1 ;;
+    esac
+    old_ifs=$IFS
+    IFS=,
+    # shellcheck disable=SC2086 # split on commas on purpose
+    set -- $list
+    IFS=$old_ifs
+    for server in "$@"; do
+        is_ipv4 "$server" || is_ipv6 "$server" || return 1
+    done
+}
+
+is_listed_interface() {
+    case $1 in
+        ""|*[!a-zA-Z0-9_.-]*) return 1 ;;
+    esac
+    printf '%s\n' "$INTERFACES" | grep -Fxq "$1"
+}
+
+# Usage: ask PROMPT VALIDATOR ERROR [optional]
+# Sets REPLY to valid input. With "optional", empty input is accepted.
+ask() {
+    while :; do
+        printf '%s' "$1"
+        IFS= read -r REPLY || fail "Input ended; nothing was changed."
+        if [ -z "$REPLY" ] && [ "${4:-}" = optional ]; then
+            return 0
+        fi
+        if "$2" "$REPLY"; then
+            return 0
+        fi
+        printf '%s\n' "$3" >&2
+    done
+}
+
+while :; do
+    ask "Adapter to configure: " is_listed_interface \
+        "Unknown adapter. Enter one of the names listed above."
+    INTERFACE=$REPLY
+    if [ -d "/sys/class/net/${INTERFACE}/wireless" ]; then
+        printf '%s\n' "Wireless adapters are not supported by this helper." >&2
+    elif [ ! -e "/sys/class/net/${INTERFACE}/device" ]; then
+        printf '%s\n' "$INTERFACE is not a physical Ethernet adapter." >&2
+    else
+        break
+    fi
+done
 
 read_mode() {
     family=$1
@@ -198,9 +282,7 @@ read_mode() {
             "  2) Static address" \
             "  3) Disable IPv${family}"
         printf '%s' "Choice [1-3]: "
-        if ! IFS= read -r MODE; then
-            fail "Could not read the IPv${family} configuration choice."
-        fi
+        IFS= read -r MODE || fail "Input ended; nothing was changed."
 
         case $MODE in
             1) MODE=dhcp; return ;;
@@ -211,34 +293,16 @@ read_mode() {
     done
 }
 
-read_optional_network_value() {
-    prompt=$1
-    printf '%s' "$prompt"
-    if ! IFS= read -r input_value; then
-        fail "Could not read network configuration input."
-    fi
-    case $input_value in
-        *[!0-9a-fA-F:./]*)
-            fail "Invalid characters in network value."
-            ;;
-    esac
-    REPLY=$input_value
-}
-
 read_mode 4
 IPV4_MODE=$MODE
 IPV4_ADDRESS=
 IPV4_GATEWAY=
 if [ "$IPV4_MODE" = static ]; then
-    read_optional_network_value \
-        "IPv4 address with prefix (for example 192.0.2.10/24): "
+    ask "IPv4 address with prefix (for example 192.0.2.10/24): " is_ipv4_cidr \
+        "Invalid IPv4 address. Use four numbers from 0 to 255 and a prefix from 0 to 32, for example 192.0.2.10/24."
     IPV4_ADDRESS=$REPLY
-    case $IPV4_ADDRESS in
-        */*) ;;
-        *) fail "IPv4 address must include a CIDR prefix, for example /24." ;;
-    esac
-    [ -n "$IPV4_ADDRESS" ] || fail "IPv4 address cannot be empty."
-    read_optional_network_value "IPv4 gateway (leave blank for none): "
+    ask "IPv4 gateway (leave blank for none): " is_ipv4 \
+        "Invalid IPv4 gateway. Use four numbers from 0 to 255, for example 192.0.2.1, or leave it blank." optional
     IPV4_GATEWAY=$REPLY
 fi
 
@@ -247,28 +311,19 @@ IPV6_MODE=$MODE
 IPV6_ADDRESS=
 IPV6_GATEWAY=
 if [ "$IPV6_MODE" = static ]; then
-    read_optional_network_value \
-        "IPv6 address with prefix (for example 2001:db8::10/64): "
+    ask "IPv6 address with prefix (for example 2001:db8::10/64): " is_ipv6_cidr \
+        "Invalid IPv6 address. Use an address with a prefix from 0 to 128, for example 2001:db8::10/64."
     IPV6_ADDRESS=$REPLY
-    case $IPV6_ADDRESS in
-        */*) ;;
-        *) fail "IPv6 address must include a CIDR prefix, for example /64." ;;
-    esac
-    [ -n "$IPV6_ADDRESS" ] || fail "IPv6 address cannot be empty."
-    read_optional_network_value "IPv6 gateway (leave blank for none): "
+    ask "IPv6 gateway (leave blank for none): " is_ipv6 \
+        "Invalid IPv6 gateway, for example 2001:db8::1, or leave it blank." optional
     IPV6_GATEWAY=$REPLY
 fi
 
-DNS_SERVERS=
-printf '%s' "DNS server IPs, comma-separated (leave blank to use DNS from the existing config or DHCP): "
-if ! IFS= read -r DNS_SERVERS; then
-    fail "Could not read DNS server input."
-fi
-case $DNS_SERVERS in
-    *[!0-9a-fA-F:.,]*)
-        fail "DNS servers must be IP addresses separated by commas."
-        ;;
-esac
+ask "DNS server IPs, comma-separated (leave blank to use DNS from the existing config or DHCP): " \
+    is_dns_list \
+    "Invalid DNS servers. Enter IPv4 or IPv6 addresses separated by commas, for example 1.1.1.1,9.9.9.9, or leave it blank." \
+    optional
+DNS_SERVERS=$(printf '%s' "$REPLY" | tr -d ' ')
 
 TMP_DIR=$(mktemp -d) || fail "Could not create temporary files."
 CONFIG_FILE="${TMP_DIR}/netplan.yaml"

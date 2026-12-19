@@ -370,20 +370,18 @@ while true; do
 done
 
 if [ "$ACTION" = remove ]; then
-    for timer in propstat-autoupdate propstat-cf-ip; do
-        if [ -f "/etc/systemd/system/$timer.timer" ]; then
-            if systemctl is-active --quiet "$timer.timer" ||
-               systemctl is-enabled --quiet "$timer.timer"; then
-                systemctl disable --now "$timer.timer"
-            fi
-
-            rm -f "/var/lib/systemd/timers/stamp-$timer.timer" \
-                "/etc/systemd/system/$timer.timer" \
-                "/etc/systemd/system/$timer.service"
-            log_notice "Propstat $timer timer removed."
-            systemctl daemon-reload
+    if [ -f /etc/systemd/system/propstat-cf-ip.timer ]; then
+        if systemctl is-active --quiet propstat-cf-ip.timer ||
+           systemctl is-enabled --quiet propstat-cf-ip.timer; then
+            systemctl disable --now propstat-cf-ip.timer
         fi
-    done
+
+        rm -f /var/lib/systemd/timers/stamp-propstat-cf-ip.timer \
+            /etc/systemd/system/propstat-cf-ip.timer \
+            /etc/systemd/system/propstat-cf-ip.service
+        log_notice "Propstat propstat-cf-ip timer removed."
+        systemctl daemon-reload
+    fi
 
     rm -rf "$PROPSTAT_DIR"
     rm -f /usr/bin/propstatinstaller \
@@ -391,8 +389,7 @@ if [ "$ACTION" = remove ]; then
         /usr/bin/cf-ip \
         /usr/bin/autoupdate \
         /usr/bin/change-ip \
-        /usr/bin/timezone \
-        /etc/cron.d/propstat-cf-ip
+        /usr/bin/timezone
     rm -rf "$REPO_DIR"
     rm -f "$RESUME_FILE" /etc/apt/apt.conf.d/60propstat-autoupdate
     printf '%s\n' "The Propstat Applications and their scheduled tasks have been removed."
@@ -496,7 +493,6 @@ ln -sfn "$REPO_DIR/ubuntu/helpers/change_ip.sh" /usr/bin/change-ip
 ln -sfn "$REPO_DIR/ubuntu/helpers/timezone.sh" /usr/bin/timezone
 
 printf '%s\n' "Scheduling daily Cloudflare IP range updates."
-rm -f /etc/cron.d/propstat-cf-ip
 cat > /etc/systemd/system/propstat-cf-ip.service <<'EOF'
 [Unit]
 Description=Update Cloudflare IP ranges

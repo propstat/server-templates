@@ -51,126 +51,165 @@ set +x                      # never trace (would print the password)
 umask 077
 
 TEMPLATE_USERS=("template-ubuntu" "ubuntu-template")
+LOGOUT_DELAY=10             # seconds before the session is closed
 
-die()  { echo "ERROR: $*" >&2; exit 1; }
-info() { echo "==> $*"; }
+# ==============================================================================
+# OUTPUT AND INPUT
+# ==============================================================================
 
-# The user who invoked this script through sudo.
-CALLER="${SUDO_USER:-}"
+info()  { printf '==> %s\n' "$*"; }
+warn()  { printf '%s%sWARNING:%s %s\n' "$PS_ORANGE" "$PS_BOLD" "$NC" "$*"; }
+error() { printf '%s%sERROR:%s %s%s%s\n' "$PS_RED" "$PS_BOLD" "$NC" "$PS_RED" "$*" "$NC" >&2; }
+die()   { error "$*"; exit 1; }
 
-# End the login session this script runs in. The session is read from the
-# process's cgroup (session-N.scope), which sudo does not change; if it can't be
-# found, all sessions of the calling user are ended instead.
-logout_caller() {
-    if [[ -z $CALLER || $CALLER == root ]]; then
-        info "Not running from a user login through sudo; skipping logout."
-        return 0
-    fi
-    local sid
-    sid=$(sed -n 's|.*/session-\([^/]*\)\.scope$|\1|p' /proc/self/cgroup | head -n 1)
-    info "Logging out $CALLER"
-    if [[ -n $sid ]]; then
-        loginctl terminate-session "$sid"
+# ask VAR PROMPT [silent] — print PROMPT in green and read one line into VAR.
+ask() {
+    printf '%s%s%s%s' "$PS_GREEN" "$PS_BOLD" "$2" "$NC"
+    if [[ ${3:-} == silent ]]; then
+        IFS= read -r -s "$1" || { printf '\n'; die "Input ended; nothing more was changed."; }
+        printf '\n'
     else
-        loginctl terminate-user "$CALLER"
+        IFS= read -r "$1" || { printf '\n'; die "Input ended; nothing more was changed."; }
     fi
 }
 
-# --- Must run as root (re-exec through sudo if not) ---------------------------
+# ask_yes_no PROMPT DEFAULT(Y|N) — succeed for yes, fail for no. Enter takes the
+# default; anything other than y/yes/n/no asks again.
+ask_yes_no() {
+    local hint reply
+    if [[ $2 == Y ]]; then hint="[Y/n]"; else hint="[y/N]"; fi
+    while true; do
+        ask reply "$1 $hint "
+        [[ -z $reply ]] && reply=$2
+        case $reply in
+            [Yy]|[Yy][Ee][Ss]) return 0 ;;
+            [Nn]|[Nn][Oo])     return 1 ;;
+            *)     error "Please answer y or n." ;;
+        esac
+    done
+}
+
+# ==============================================================================
+# MUST RUN AS ROOT (re-exec through sudo if not)
+# ==============================================================================
+
 if [[ $EUID -ne 0 ]]; then
     exec sudo -- "$0" "$@"
 fi
 [[ -t 0 ]] || die "Run this interactively from a terminal."
 
-# ==========================================
+# The user who started this script through sudo.
+CALLER="${SUDO_USER:-}"
+
+# ==============================================================================
 # LOGO
-# ==========================================
-cat << EOF
+# ==============================================================================
 
-=========================================================
+LB="${PS_DARK_BLUE}${PS_BOLD}"
+LL="${PS_LIGHT_BLUE}"
+printf '%s\n' \
+    "" \
+    "=========================================================" \
+    "" \
+    "            ${LB}ii${LL}%%%%%%%             ${LB}i${LL}%%%%%%%${NC}" \
+    "           ${LB}iiii${LL}%%%%%%%           ${LB}iii${LL}%%%%%%%${NC}" \
+    "          ${LB}iiiiii${LL}%%%%%%%         ${LB}iiiii${LL}%%%%%%%${NC}" \
+    "         ${LB}iiiiiii ${LL}%%%%%%%       ${LB}iiiiii ${LL}%%%%%%%${NC}" \
+    "        ${LB}iiiiiii   ${LL}%%%%%%%    ${LB}iiiiiii   ${LL}%%%%%%%${NC}" \
+    "       ${LB}iiiiiii     ${LL}%%%%%%%  ${LB}iiiiiii     ${LL}%%%%%%%${NC}" \
+    "      ${LB}iiiiiii       ${LL}%%%%%%%${LB}iiiiii        ${LL}%%%%%%%${NC}" \
+    "     ${LB}iiiiiii         ${LL}%%%%%%%${LB}iiii          ${LL}%%%%%%%${NC}" \
+    "    ${LB}iiiiiii           ${LL}%%%%%%%${LB}ii            ${LL}%%%%%%%${NC}" \
+    "   ${LB}iiiiiiiiiiiiiiiiiiii${LL}%%%%%%*%%%%%%%%%%%%%%%%%%%%%${NC}" \
+    "  ${LB}iiiiiiiiiiiiiiiiiiiiii${LL}%%%%%%%%%%%%%%%%%%%%%%%%%%%%${NC}" \
+    " ${LB}iiiiiiiiiiiiiiiiiiiiiiii${LL}%%%%%%%%%%%%%%%%%%%%%%%%%%%%${NC}" \
+    "" \
+    "${LB}iiiii  iiiiii iiiiii  iiiii  iiiiii iiiiii  iii  iiiiii${NC}" \
+    "${LB}ii  ii ii  ii ii  ii  ii  ii  ii     ii    ii ii   ii${NC}" \
+    "${LB}iiiii  iiiiii ii  ii  iiiii     ii   ii   iiiiiii  ii${NC}" \
+    "${LB}ii     ii  ii iiiiii  ii     iiiiii  ii   ii   ii  ii${NC}" \
+    "" \
+    "=========================================================" \
+    "${PS_GREEN}${PS_BOLD}Cloud Init Template User Reset${NC}" \
+    "=========================================================" \
+    "" \
+    "Non-Commercial use is free of charge, please consult our" \
+    "license for commercial use." \
+    "Please use the following link to view the license:" \
+    "https://github.com/propstat/server-templates?tab=License-1-ov-file" \
+    "" \
+    "=========================================================" \
+    "" \
+    "${PS_RED}${PS_BOLD}YOU ARE DOWNLOADING MATERIAL COVERED BY COPYRIGHT AND${NC}" \
+    "${PS_RED}${PS_BOLD}LICENSED UNDER THE PROPSTAT LICENSE. IF YOU CONTINUE${NC}" \
+    "${PS_RED}${PS_BOLD}YOU AGREE TO THE LICENSE TERMS.${NC}" \
+    "" \
+    "=========================================================" \
+    ""
 
-            ${PS_DARK_BLUE}${PS_BOLD}ii${PS_LIGHT_BLUE}%%%%%%%             ${PS_DARK_BLUE}i${PS_LIGHT_BLUE}%%%%%%%${NC}           
-           ${PS_DARK_BLUE}${PS_BOLD}iiii${PS_LIGHT_BLUE}%%%%%%%           ${PS_DARK_BLUE}iii${PS_LIGHT_BLUE}%%%%%%%${NC}          
-          ${PS_DARK_BLUE}${PS_BOLD}iiiiii${PS_LIGHT_BLUE}%%%%%%%         ${PS_DARK_BLUE}iiiii${PS_LIGHT_BLUE}%%%%%%%${NC}         
-         ${PS_DARK_BLUE}${PS_BOLD}iiiiiii ${PS_LIGHT_BLUE}%%%%%%%       ${PS_DARK_BLUE}iiiiii ${PS_LIGHT_BLUE}%%%%%%%${NC}        
-        ${PS_DARK_BLUE}${PS_BOLD}iiiiiii   ${PS_LIGHT_BLUE}%%%%%%%    ${PS_DARK_BLUE}iiiiiii   ${PS_LIGHT_BLUE}%%%%%%%${NC}       
-       ${PS_DARK_BLUE}${PS_BOLD}iiiiiii     ${PS_LIGHT_BLUE}%%%%%%%  ${PS_DARK_BLUE}iiiiiii     ${PS_LIGHT_BLUE}%%%%%%%${NC}      
-      ${PS_DARK_BLUE}${PS_BOLD}iiiiiii       ${PS_LIGHT_BLUE}%%%%%%%${PS_DARK_BLUE}iiiiii        ${PS_LIGHT_BLUE}%%%%%%%${NC}     
-     ${PS_DARK_BLUE}${PS_BOLD}iiiiiii         ${PS_LIGHT_BLUE}%%%%%%%${PS_DARK_BLUE}iiii          ${PS_LIGHT_BLUE}%%%%%%%${NC}    
-    ${PS_DARK_BLUE}${PS_BOLD}iiiiiii           ${PS_LIGHT_BLUE}%%%%%%%${PS_DARK_BLUE}ii            ${PS_LIGHT_BLUE}%%%%%%%${NC}   
-   ${PS_DARK_BLUE}${PS_BOLD}iiiiiiiiiiiiiiiiiiii${PS_LIGHT_BLUE}%%%%%%*%%%%%%%%%%%%%%%%%%%%%${NC}  
-  ${PS_DARK_BLUE}${PS_BOLD}iiiiiiiiiiiiiiiiiiiiii${PS_LIGHT_BLUE}%%%%%%%%%%%%%%%%%%%%%%%%%%%%${NC}
- ${PS_DARK_BLUE}${PS_BOLD}iiiiiiiiiiiiiiiiiiiiiiii${PS_LIGHT_BLUE}%%%%%%%%%%%%%%%%%%%%%%%%%%%%${NC}
-                                                   
-${PS_DARK_BLUE}${PS_BOLD}iiiii  iiiiii iiiiii  iiiii  iiiiii iiiiii  iii  iiiiii${NC}
-${PS_DARK_BLUE}${PS_BOLD}ii  ii ii  ii ii  ii  ii  ii  ii     ii    ii ii   ii${NC}  
-${PS_DARK_BLUE}${PS_BOLD}iiiii  iiiiii ii  ii  iiiii     ii   ii   iiiiiii  ii${NC}  
-${PS_DARK_BLUE}${PS_BOLD}ii     ii  ii iiiiii  ii     iiiiii  ii   ii   ii  ii${NC}  
+# ==============================================================================
+# USERNAME
+# ==============================================================================
 
-=========================================================
-${PS_GREEN}${PS_BOLD}Cloud Init Template User Reset${NC}
-=========================================================
-
-Non-Commercial use is free of charge, please consult our
-license for commercial use.
-Please use the following link to view the license:
-https://github.com/propstat/server-templates?tab=License-1-ov-file
-
-=========================================================
-
-${PS_RED}${PS_BOLD}YOU ARE DOWNLOADING MATERIAL COVERED BY COPYRIGHT AND${NC}
-${PS_RED}${PS_BOLD}LICENSED UNDER THE PROPSTAT LICENSE. IF YOU CONTINUE${NC}
-${PS_RED}${PS_BOLD}YOU AGREE TO THE LICENSE TERMS.${NC}
-
-=========================================================
-
-EOF
-
-# --- Username -----------------------------------------------------------------
 while true; do
-    read -r -p "New username: " NEW_USER
+    ask NEW_USER "New username: "
     if [[ ! $NEW_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-        echo "Invalid name (lowercase letters, digits, _ or -, max 32 chars, must not start with a digit)."
+        error "Invalid name (lowercase letters, digits, _ or -, max 32 chars, must not start with a digit)."
         continue
     fi
     if id "$NEW_USER" &>/dev/null; then
-        echo "User '$NEW_USER' already exists."
+        error "User '$NEW_USER' already exists."
         continue
     fi
     for t in "${TEMPLATE_USERS[@]}"; do
-        [[ $NEW_USER == "$t" ]] && { echo "That name is on the delete list."; continue 2; }
+        [[ $NEW_USER == "$t" ]] && { error "That name is on the delete list."; continue 2; }
     done
     break
 done
 
-# --- Password (silent, confirmed, never echoed or put on a command line) ------
+# ==============================================================================
+# PASSWORD (silent, confirmed, never echoed or put on a command line)
+# ==============================================================================
+
 while true; do
-    read -r -s -p "Password for $NEW_USER: " PW1; echo
-    read -r -s -p "Repeat password: " PW2; echo
+    ask PW1 "Password for $NEW_USER: " silent
+    ask PW2 "Repeat password: " silent
     if [[ -z $PW1 ]]; then
-        echo "Password must not be empty."
+        error "Password must not be empty."
     elif [[ $PW1 != "$PW2" ]]; then
-        echo "Passwords do not match."
+        error "Passwords do not match."
     else
         break
     fi
 done
 unset PW2
 
-# --- Sudo rights --------------------------------------------------------------
-read -r -p "Add $NEW_USER to the sudo group? [Y/n] " ans
-ADD_SUDO=1
-[[ $ans =~ ^[Nn] ]] && ADD_SUDO=0
+# ==============================================================================
+# SUDO RIGHTS
+# ==============================================================================
 
-# --- Create user --------------------------------------------------------------
+ADD_SUDO=0
+ask_yes_no "Add $NEW_USER to the sudo group?" Y && ADD_SUDO=1
+
+# ==============================================================================
+# CREATE USER
+# ==============================================================================
+
 info "Creating user $NEW_USER"
 useradd -m -s /bin/bash "$NEW_USER"
-# chpasswd reads from stdin: password never appears in ps, argv or logs
+# chpasswd reads from stdin: the password never appears in ps, argv or logs
 printf '%s:%s\n' "$NEW_USER" "$PW1" | chpasswd
 unset PW1
-[[ $ADD_SUDO -eq 1 ]] && usermod -aG sudo "$NEW_USER" && info "Added $NEW_USER to sudo"
+if [[ $ADD_SUDO -eq 1 ]]; then
+    usermod -aG sudo "$NEW_USER"
+    info "Added $NEW_USER to sudo"
+fi
+log_notice "setup-admin-user: created user $NEW_USER (sudo: $ADD_SUDO)"
 
-# --- SSH public key -----------------------------------------------------------
+# ==============================================================================
+# SSH PUBLIC KEYS FROM GITHUB
+# ==============================================================================
+
 HOME_DIR=$(getent passwd "$NEW_USER" | cut -d: -f6)
 SSH_DIR="$HOME_DIR/.ssh"
 AUTH_KEYS="$SSH_DIR/authorized_keys"
@@ -189,19 +228,19 @@ fetch_url() {
 
 KEY_ADDED=0
 while true; do
-    read -r -p "GitHub username to import SSH keys from (empty to skip): " GH_USER
+    ask GH_USER "GitHub username to import SSH keys from (empty to skip): "
     if [[ -z $GH_USER ]]; then
-        echo "No key added."
+        info "No key added."
         break
     fi
     if [[ ! $GH_USER =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,38})$ ]]; then
-        echo "Invalid GitHub username."
+        error "Invalid GitHub username."
         continue
     fi
 
     info "Fetching https://github.com/$GH_USER.keys"
     if ! RAW_KEYS=$(fetch_url "https://github.com/$GH_USER.keys"); then
-        echo "Could not fetch keys (no network, or user does not exist)."
+        error "Could not fetch keys (no network, or user does not exist)."
         continue
     fi
 
@@ -216,22 +255,19 @@ while true; do
     done <<<"$RAW_KEYS"
 
     if [[ ${#VALID_KEYS[@]} -eq 0 ]]; then
-        echo "GitHub user '$GH_USER' has no valid public SSH keys."
+        error "GitHub user '$GH_USER' has no valid public SSH keys."
         continue
     fi
 
-    echo "Found ${#VALID_KEYS[@]} key(s) for github:$GH_USER:"
+    printf 'Found %s key(s) for github:%s:\n' "${#VALID_KEYS[@]}" "$GH_USER"
     for k in "${VALID_KEYS[@]}"; do
         if command -v ssh-keygen &>/dev/null; then
-            echo "  $(ssh-keygen -l -f /dev/stdin <<<"$k")"
+            printf '  %s\n' "$(ssh-keygen -l -f /dev/stdin <<<"$k")"
         else
-            echo "  ${k:0:60}..."
+            printf '  %s...\n' "${k:0:60}"
         fi
     done
-    read -r -p "Add these keys for $NEW_USER? [Y/n] " ok
-    if [[ $ok =~ ^[Nn] ]]; then
-        continue
-    fi
+    ask_yes_no "Add these keys for $NEW_USER?" Y || continue
 
     install -d -m 700 -o "$NEW_USER" -g "$NEW_USER" "$SSH_DIR"
     touch "$AUTH_KEYS"
@@ -242,47 +278,89 @@ while true; do
     chmod 600 "$AUTH_KEYS"
     KEY_ADDED=1
     info "Keys added to $AUTH_KEYS"
-    read -r -p "Import keys from another GitHub user? [y/N] " more
-    [[ $more =~ ^[Yy] ]] || break
+    log_info "setup-admin-user: added SSH keys of github:$GH_USER for $NEW_USER"
+    ask_yes_no "Import keys from another GitHub user?" N || break
 done
 
-# --- Safety check before deleting the template users --------------------------
-if [[ $ADD_SUDO -eq 0 ]]; then
-    echo "WARNING: $NEW_USER has no sudo rights. Deleting the template users may leave no admin account."
+# ==============================================================================
+# DELETE TEMPLATE USERS
+# ==============================================================================
+
+[[ $ADD_SUDO -eq 0 ]] && warn "$NEW_USER has no sudo rights. Deleting the template users may leave no admin account."
+[[ $KEY_ADDED -eq 0 ]] && warn "No SSH key was added for $NEW_USER."
+
+DELETE_SELF=""              # template user this session belongs to, if any
+if ask_yes_no "Delete users ${TEMPLATE_USERS[*]} now?" Y; then
+    for t in "${TEMPLATE_USERS[@]}"; do
+        if ! id "$t" &>/dev/null; then
+            info "User $t does not exist, skipping"
+            continue
+        fi
+        if [[ $t == "$CALLER" ]]; then
+            # Deleting ourselves would kill this session mid-run: it is done
+            # by systemd once the session has been closed (see below).
+            command -v systemd-run &>/dev/null || die "systemd-run not found; delete $t manually as $NEW_USER."
+            DELETE_SELF=$t
+            info "User $t will be deleted after this session is closed"
+            continue
+        fi
+        info "Deleting $t"
+        pkill -KILL -u "$t" 2>/dev/null || true
+        sleep 1
+        userdel -r "$t" 2>/dev/null || userdel "$t"
+        rm -f "/etc/sudoers.d/$t" "/etc/sudoers.d/90-cloud-init-users-$t" 2>/dev/null || true
+        log_notice "setup-admin-user: deleted template user $t"
+    done
+else
+    info "Skipped deletion."
 fi
-[[ $KEY_ADDED -eq 0 ]] && echo "WARNING: no SSH key was added for $NEW_USER."
-read -r -p "Delete users ${TEMPLATE_USERS[*]} now? [y/N] " ans
-if [[ ! $ans =~ ^[Yy] ]]; then
-    info "Skipped deletion. Done."
-    logout_caller
+
+# ==============================================================================
+# CLOSE THE SESSION
+# ==============================================================================
+
+ADDRESS=$(hostname -I | awk '{print $1}')
+printf '\n%s%sDone.%s Log in again as:  ssh %s@%s\n\n' "$PS_GREEN" "$PS_BOLD" "$NC" "$NEW_USER" "$ADDRESS"
+
+if [[ -z $CALLER || $CALLER == root ]]; then
+    info "Not started from a user login through sudo; the session stays open."
     exit 0
 fi
 
-# --- Delete template users ----------------------------------------------------
-for t in "${TEMPLATE_USERS[@]}"; do
-    if ! id "$t" &>/dev/null; then
-        info "User $t does not exist, skipping"
-        continue
-    fi
-    if [[ $t == "$CALLER" ]]; then
-        # Deleting ourselves would kill this session mid-run: hand it to systemd,
-        # which runs it once, outside this session, 30 seconds from now.
-        command -v systemd-run &>/dev/null || die "systemd-run not found; delete $t manually as $NEW_USER."
-        systemd-run --quiet --collect --unit="delete-user-$t" --on-active=30s \
-            /bin/sh -c "loginctl terminate-user '$t' 2>/dev/null; pkill -KILL -u '$t'; sleep 2; userdel -r '$t' || userdel '$t'; rm -f '/etc/sudoers.d/$t' '/etc/sudoers.d/90-cloud-init-users-$t'"
-        SELF_DELETE=1
-        info "Scheduled deletion of $t in 30 seconds (systemd unit delete-user-$t)"
-        continue
-    fi
-    info "Deleting $t"
-    pkill -KILL -u "$t" 2>/dev/null || true
-    sleep 1
-    userdel -r "$t" 2>/dev/null || userdel "$t"
-    rm -f "/etc/sudoers.d/$t" "/etc/sudoers.d/90-cloud-init-users-$t" 2>/dev/null || true
+# Count down; Ctrl-C stops the countdown and keeps the session open.
+CANCELLED=0
+trap 'CANCELLED=1' INT
+for ((i = LOGOUT_DELAY; i > 0; i--)); do
+    printf '\r%sClosing this session in %2d seconds. Press Ctrl-C to stay logged in.%s' \
+        "$PS_ORANGE" "$i" "$NC"
+    sleep 1 || true
+    [[ $CANCELLED -eq 1 ]] && break
 done
+trap - INT
+printf '\n'
 
-if [[ ${SELF_DELETE:-0} -eq 1 ]]; then
-    info "Done. $CALLER will be deleted in ~30 seconds."
+if [[ $CANCELLED -eq 1 ]]; then
+    info "Session kept open."
+    if [[ -n $DELETE_SELF ]]; then
+        warn "User $DELETE_SELF was not deleted because this session still uses it."
+        printf '         Delete it after logging in as %s:  sudo userdel -r %s\n' "$NEW_USER" "$DELETE_SELF"
+    fi
+    exit 0
 fi
-info "Log in again as:  ssh $NEW_USER@$(hostname -I | awk '{print $1}')"
-logout_caller
+
+if [[ -n $DELETE_SELF ]]; then
+    t=$DELETE_SELF
+    systemd-run --quiet --collect --unit="delete-user-$t" --on-active=5s \
+        /bin/sh -c "loginctl terminate-user '$t' 2>/dev/null; pkill -KILL -u '$t'; sleep 2; userdel -r '$t' || userdel '$t'; rm -f '/etc/sudoers.d/$t' '/etc/sudoers.d/90-cloud-init-users-$t'"
+    log_notice "setup-admin-user: scheduled deletion of template user $t"
+fi
+
+# The session is read from this process's cgroup (session-N.scope), which sudo
+# does not change; if it can't be found, all sessions of the caller are ended.
+info "Logging out $CALLER"
+SID=$(sed -n 's|.*/session-\([^/]*\)\.scope$|\1|p' /proc/self/cgroup | head -n 1)
+if [[ -n $SID ]]; then
+    loginctl terminate-session "$SID"
+else
+    loginctl terminate-user "$CALLER"
+fi

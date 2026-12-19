@@ -232,15 +232,6 @@ while true; do
     esac
 done
 
-cat << EOF
-
-=========================================================
-${PS_GREEN}${PS_BOLD}Network Configuration${NC}
-=========================================================
-
-EOF
-
-
 # ==========================================
 # Network Step and Resume
 # ==========================================
@@ -365,6 +356,13 @@ fi
 # Wizard Start
 # ==========================================
 
+cat << EOF
+
+=========================================================
+${PS_GREEN}${PS_BOLD}Starting Setup${NC}
+=========================================================
+
+EOF
 printf '%s\n' "${PS_GREEN}${PS_BOLD}Installer Options:${NC}"
 if [ -d "$PROPSTAT_DIR" ]; then
     HAS_INSTALLATION=1
@@ -492,15 +490,15 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 if [ -n "$packages" ]; then
-    printf '%s\n' "${PS_GREEN}${PS_BOLD}Running apt-get update...${NC}"
+    printf '%s\n' "Running apt-get update..."
     apt-get update
     # Intentional word splitting: packages contains package names only.
     # shellcheck disable=SC2086
-    printf '%s\n' "${PS_GREEN}${PS_BOLD}Installing missing packages...${NC}"
-    printf '%s\n' "${PS_GREEN}${PS_BOLD}Packages to install:${NC}"
-    printf '%s\n' "${PS_GREEN}${PS_BOLD}$packages${NC}"
+    printf '%s\n' "Installing missing packages..."
+    printf '%s\n' "Packages to install:"
+    printf '%s\n' "$packages"
     apt-get install -y $packages
-    printf '%s\n' "${PS_GREEN}${PS_BOLD}Packages installed successfully.${NC}"
+    printf '%s\n' "Packages installed successfully."
     log_info "Following Propstat dependencies have been installed ($packages)."
 fi
 

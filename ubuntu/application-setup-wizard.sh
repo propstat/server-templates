@@ -59,18 +59,24 @@ log_error() {
 
 log_info "Checking for root privileges."
 
+abort_missing_privileges() {
+    printf '%s\n' "${PS_RED}${PS_BOLD}Error: Installation aborted due to missing privileges.${NC}" >&2
+    log_error "Installation aborted due to missing privileges."
+    exit 1
+}
+
 if [ "$(id -u)" -ne 0 ]; then
     if ! command -v sudo >/dev/null 2>&1; then
-        printf '%s\n' "Error: sudo is required to install or remove Propstat." >&2
-        log_error "Sudo is required to install or remove Propstat."
-        exit 1
+        printf '%s\n' "${PS_ORANGE}${PS_BOLD}Warning: sudo is required to install or remove Propstat.${NC}" >&2
+        log_warning "Sudo is required to install or remove Propstat."
+        abort_missing_privileges
     fi
 
-    printf '%s\n' "Root privileges are required; requesting sudo." >&2
+    printf '%s\n' "${PS_GREEN}${PS_BOLD}Root privileges are required; requesting sudo.${NC}" >&2
     if ! sudo -v; then
-        printf '%s\n' "Error: Could not authenticate with sudo." >&2
-        log_error "Could not authenticate with sudo."
-        exit 1
+        printf '%s\n' "${PS_ORANGE}${PS_BOLD}Warning: Could not authenticate with sudo.${NC}" >&2
+        log_warning "Could not authenticate with sudo."
+        abort_missing_privileges
     fi
 
     exec sudo -n -- "$0" "$@"
@@ -176,6 +182,8 @@ while true; do
     esac
 done
 
+log_info "Propstat License accepted, proceeding with installation."
+
 # ==========================================
 # Accept the Privacy Policy
 # ==========================================
@@ -183,7 +191,7 @@ done
 log_info "Requesting acceptance of the Propstat Privacy Policy."
 
 while true; do
-    printf '%s' "${PS_GREY}${PS_BOLD}Privacy Policy:https://propstat.org/privacy/ ${NC}"
+    printf '%s\n' "${PS_GREY}${PS_BOLD}Privacy Policy:https://propstat.org/privacy/ ${NC}"
     printf '%s\n' "${PS_GREEN}${PS_BOLD}Do you accept the privacy policy? [y/n]: ${NC}"
     read -r reply
 
@@ -401,6 +409,7 @@ if [ "$ACTION" = remove ]; then
         /usr/bin/cf-ip \
         /usr/bin/autoupdate \
         /usr/bin/change-ip \
+        /usr/bin/change-fqdn \
         /usr/bin/timezone
     rm -rf "$REPO_DIR"
     rm -f "$RESUME_FILE" /etc/apt/apt.conf.d/60propstat-autoupdate
@@ -504,6 +513,7 @@ ln -sfn "$REPO_DIR/ubuntu/helpers/confirm_continue.sh" /usr/bin/confirm_continue
 ln -sfn "$REPO_DIR/ubuntu/helpers/cf-ip.sh" /usr/bin/cf-ip
 ln -sfn "$REPO_DIR/ubuntu/helpers/autoupdate.sh" /usr/bin/autoupdate
 ln -sfn "$REPO_DIR/ubuntu/helpers/change_ip.sh" /usr/bin/change-ip
+ln -sfn "$REPO_DIR/ubuntu/helpers/change_fqdn.sh" /usr/bin/change-fqdn
 ln -sfn "$REPO_DIR/ubuntu/helpers/timezone.sh" /usr/bin/timezone
 
 printf '%s\n' "Scheduling daily Cloudflare IP range updates."
@@ -533,6 +543,11 @@ systemctl enable --now propstat-cf-ip.timer
 
 # Load the confirmation helper for the public IP check and update prompt.
 . /usr/bin/confirm_continue
+
+# Show the hostname and domain and offer to change them.
+if ! /usr/bin/change-fqdn; then
+    printf '%s\n' "${PS_RED}${PS_BOLD}The hostname could not be changed; continuing with the current one.${NC}"
+fi
 
 # Determine the public IP using Cloudflare DNS, then Google DNS as a fallback.
 PUBLIC_IP=$(dig +short +time=2 +tries=1 txt ch whoami.cloudflare @1.0.0.1 2>/dev/null |

@@ -1,27 +1,33 @@
 #!/bin/sh
+# The validators are called through ask(), and cleanup through trap.
+# shellcheck disable=SC2329
 set -eu
 
 CONFIG_DIR="/etc/netplan"
 CONFIG_PREFIX="99-propstat"
 CONFIG_MARKER="# Managed by Propstat change_ip.sh"
-ROLLBACK_TIMEOUT=120
-# Changes made over SSH: time to reconnect to the new address and confirm.
-REMOTE_ROLLBACK_TIMEOUT=300
+# A change is saved, the system reboots to apply it, and it must be confirmed
+# within CONFIRM_TIMEOUT seconds after the restart, otherwise it is rolled back.
+CONFIRM_TIMEOUT=600
+REBOOT_DELAY=10
 STATE_DIR="/var/lib/propstat/change-ip"
 ROLLBACK_UNIT="propstat-change-ip-rollback"
+ROLLBACK_SERVICE_FILE="/etc/systemd/system/${ROLLBACK_UNIT}.service"
+ROLLBACK_TIMER_FILE="/etc/systemd/system/${ROLLBACK_UNIT}.timer"
 
 usage() {
     printf '%s\n' \
         "Usage: $0 [--list|--status|--confirm|--rollback|--help]" \
         "" \
         "List interface IP addresses and interactively configure a physical Ethernet adapter." \
-        "Address changes roll back automatically unless confirmed." \
+        "The system reboots to apply a change, which must then be confirmed within" \
+        "$((CONFIRM_TIMEOUT / 60)) minutes, otherwise the previous configuration is restored." \
         "" \
         "  --list      Show interface addresses." \
-        "  --status    Show whether a change is waiting for confirmation" \
-        "              (exit code 0 if one is, 3 if none is)." \
-        "  --confirm   Keep a change made over SSH (run it after reconnecting)." \
-        "  --rollback  Undo a change made over SSH that is waiting for confirmation."
+        "  --status    Show a change waiting for confirmation, with its settings" \
+        "              (exit code 0 if there is one, 3 if not)." \
+        "  --confirm   Keep the change (run it after reconnecting)." \
+        "  --rollback  Undo the change and restore the previous configuration."
 }
 
 fail() {
@@ -58,7 +64,7 @@ case ${1:-} in
         ;;
 esac
 
-for command_name in ip ss netplan awk sed grep mktemp install tee readlink systemd-run systemctl logger; do
+for command_name in ip netplan awk sed grep tr cut mktemp install readlink systemd-run systemctl logger; do
     command -v "$command_name" >/dev/null 2>&1 ||
         fail "Required command not found: $command_name"
 done
@@ -81,46 +87,85 @@ change_pending() {
     [ -f "${STATE_DIR}/target" ]
 }
 
-# Keep a change made over SSH: cancel the scheduled rollback.
+# The rollback is a persistent timer that starts at boot and fires
+# CONFIRM_TIMEOUT seconds later, so it survives the reboot that applies the
+# change. It is only enabled, never started now: OnBootSec counts from boot.
+install_rollback_units() {
+    cat > "$ROLLBACK_SERVICE_FILE" <<EOF || return 1
+[Unit]
+Description=Roll back an unconfirmed Propstat network change
+
+[Service]
+Type=oneshot
+Environment=PROPSTAT_CHANGE_IP_DETACHED=1
+ExecStart=${SELF} --rollback
+EOF
+    cat > "$ROLLBACK_TIMER_FILE" <<EOF || return 1
+[Unit]
+Description=Roll back an unconfirmed Propstat network change after boot
+
+[Timer]
+OnBootSec=${CONFIRM_TIMEOUT}
+
+[Install]
+WantedBy=timers.target
+EOF
+    chmod 644 "$ROLLBACK_SERVICE_FILE" "$ROLLBACK_TIMER_FILE" || return 1
+    systemctl daemon-reload || return 1
+    systemctl enable "${ROLLBACK_UNIT}.timer" >/dev/null 2>&1
+}
+
+remove_rollback_units() {
+    systemctl disable --now "${ROLLBACK_UNIT}.timer" >/dev/null 2>&1 || true
+    rm -f "$ROLLBACK_SERVICE_FILE" "$ROLLBACK_TIMER_FILE"
+    systemctl daemon-reload || true
+}
+
+# Keep the change: disarm the rollback.
 confirm_change() {
     change_pending || fail "No network change is waiting for confirmation."
-    systemctl stop "${ROLLBACK_UNIT}.timer" 2>/dev/null || true
+    remove_rollback_units
     rm -rf "$STATE_DIR"
     logger -t propstat-change-ip "Network change confirmed"
     printf '%s\n' "Network change confirmed and kept."
 }
 
-# Report a change waiting for confirmation: exit 0 if there is one, 3 if not.
+# Report a change waiting for confirmation, with its settings:
+# exit 0 if there is one, 3 if not.
 status_change() {
     if ! change_pending; then
         printf '%s\n' "No network change is waiting for confirmation."
         exit 3
     fi
     interface=$(cat "${STATE_DIR}/interface" 2>/dev/null || printf '%s' "unknown")
+    target=$(cat "${STATE_DIR}/target")
     printf 'A network change on %s is waiting for confirmation.\n' "$interface"
+    printf '%s\n' "New settings:"
+    sed -e "/^${CONFIG_MARKER}\$/d" -e 's/^/  /' "$target"
+    printf '%s\n' "Current addresses:"
+    ip -brief address show dev "$interface" 2>/dev/null | sed 's/^/  /' || true
     if systemctl is-active --quiet "${ROLLBACK_UNIT}.timer"; then
-        deadline=$(cat "${STATE_DIR}/deadline" 2>/dev/null || printf '0')
-        left=$((deadline - $(date +%s)))
+        uptime_seconds=$(cut -d. -f1 /proc/uptime)
+        left=$((CONFIRM_TIMEOUT - uptime_seconds))
         [ "$left" -ge 0 ] || left=0
         printf 'Without confirmation, it is rolled back automatically in about %s seconds.\n' "$left"
+    elif systemctl is-enabled --quiet "${ROLLBACK_UNIT}.timer" 2>/dev/null; then
+        printf '%s\n' "The change takes effect at the next reboot; the rollback is armed for after it."
     else
-        printf '%s\n' \
-            "The automatic rollback is no longer scheduled (for example after a reboot)." \
-            "The new configuration stays until it is confirmed or rolled back."
+        printf '%s\n' "No automatic rollback is armed; the change stays until it is confirmed or rolled back."
     fi
     exit 0
 }
 
-# Undo a change made over SSH. Run by the rollback timer, or by hand.
+# Undo the change. Run by the rollback timer, or by hand.
 rollback_change() {
     if ! change_pending; then
         printf '%s\n' "No network change is waiting for confirmation; nothing to roll back."
         return 0
     fi
-    systemctl stop "${ROLLBACK_UNIT}.timer" 2>/dev/null || true
 
     # Run by hand: restoring the old address may cut this SSH session, so do
-    # the work outside it, like the change itself.
+    # the work outside it.
     if [ "${PROPSTAT_CHANGE_IP_DETACHED:-0}" != 1 ]; then
         previous_address=$(cat "${STATE_DIR}/previous_address" 2>/dev/null || true)
         printf '%s\n' "Restoring the previous network configuration in 3 seconds. This SSH session may disconnect."
@@ -134,6 +179,7 @@ rollback_change() {
         return 0
     fi
 
+    remove_rollback_units
     target=$(cat "${STATE_DIR}/target")
     if [ -f "${STATE_DIR}/previous.yaml" ]; then
         install -o root -g root -m 600 "${STATE_DIR}/previous.yaml" "$target"
@@ -415,106 +461,55 @@ if ! netplan generate --root-dir "$TMP_DIR"; then
     fail "Netplan rejected the generated configuration."
 fi
 
-# True when an SSH connection reaches this machine through an address on the
-# chosen interface: applying the change may cut that connection.
-ssh_uses_interface() {
-    iface_addrs=$(ip -o address show dev "$INTERFACE" | awk '{ sub(/\/.*/, "", $4); print $4 }')
-    [ -n "$iface_addrs" ] || return 1
-    ssh_addrs=$(ss -Htnp state established 2>/dev/null |
-        awk '/"sshd/ { print $3 }' |
-        sed -e 's/:[0-9]*$//' -e 's/^\[//' -e 's/\]$//' -e 's/^::ffff://' -e 's/%.*$//')
-    for ssh_addr in $ssh_addrs; do
-        if printf '%s\n' "$iface_addrs" | grep -Fxq "$ssh_addr"; then
-            SSH_ADDRESS=$ssh_addr
-            return 0
-        fi
-    done
-    return 1
-}
-
-# Over SSH, netplan try cannot work: the new address drops the session, and
-# with it the prompt that confirms the change. Instead, apply the change and
-# its rollback timer outside this session, and confirm from a new connection.
-apply_over_ssh() {
-    install -d -o root -g root -m 700 "$STATE_DIR"
-    if [ "$HAD_PREVIOUS" -eq 1 ]; then
-        install -o root -g root -m 600 "$BACKUP_FILE" "${STATE_DIR}/previous.yaml"
-    fi
-    printf '%s\n' "$PERSISTENT_FILE" > "${STATE_DIR}/target"
-    printf '%s\n' "$INTERFACE" > "${STATE_DIR}/interface"
-    printf '%s\n' "$SSH_ADDRESS" > "${STATE_DIR}/previous_address"
-    printf '%s\n' "$(($(date +%s) + REMOTE_ROLLBACK_TIMEOUT))" > "${STATE_DIR}/deadline"
-
-    # Until the rollback timer exists, a failure restores the previous file.
-    RESTORE_PENDING=1
-    install -o root -g root -m 600 "$CONFIG_FILE" "$PERSISTENT_FILE" || {
-        rm -rf "$STATE_DIR"
-        fail "Could not save the network configuration."
-    }
-
-    systemctl reset-failed "${ROLLBACK_UNIT}.service" 2>/dev/null || true
-    if ! systemd-run --quiet --collect --unit="$ROLLBACK_UNIT" \
-        --on-active="${REMOTE_ROLLBACK_TIMEOUT}s" \
-        --setenv=PROPSTAT_CHANGE_IP_DETACHED=1 "$SELF" --rollback; then
-        rm -rf "$STATE_DIR"
-        fail "Could not schedule the automatic rollback; nothing was changed."
-    fi
-    # The rollback timer now owns the previous configuration.
-    RESTORE_PENDING=0
-
-    if [ "$IPV4_MODE" = static ]; then
-        new_address=${IPV4_ADDRESS%/*}
-    elif [ "$IPV6_MODE" = static ]; then
-        new_address=${IPV6_ADDRESS%/*}
-    else
-        new_address=
-    fi
-
-    printf '\n%s\n' "Applying the new configuration in 3 seconds. This SSH session may disconnect."
-    if [ -n "$new_address" ]; then
-        printf '%s\n' "Reconnect with:  ssh ${SUDO_USER:-<user>}@${new_address}"
-    else
-        printf '%s\n' "The new address comes from DHCP: look it up in the DHCP server's leases or the hypervisor's VM summary."
-    fi
-    printf '%s\n' \
-        "Then run:        sudo change-ip --confirm" \
-        "Without confirmation within ${REMOTE_ROLLBACK_TIMEOUT} seconds, the previous configuration is restored." \
-        "To undo it sooner, run 'sudo change-ip --rollback'."
-
-    if ! systemd-run --quiet --collect /bin/sh -c 'sleep 3; netplan generate && netplan apply'; then
-        printf '%s\n' "Could not start applying the new configuration; undoing it."
-        PROPSTAT_CHANGE_IP_DETACHED=1 rollback_change
-    fi
-    exit 0
-}
-
-if ssh_uses_interface; then
-    apply_over_ssh
-fi
-
+# Save the new configuration, arm the rollback for the next boot, and reboot.
+# The change only takes effect after the reboot; it must then be confirmed
+# within CONFIRM_TIMEOUT seconds, otherwise the previous configuration returns.
+install -d -o root -g root -m 700 "$STATE_DIR"
 if [ "$HAD_PREVIOUS" -eq 1 ]; then
-    rm -f "$PERSISTENT_FILE"
+    install -o root -g root -m 600 "$BACKUP_FILE" "${STATE_DIR}/previous.yaml"
 fi
+PREVIOUS_ADDRESS=$(ip -o -4 address show dev "$INTERFACE" |
+    awk '{ sub(/\/.*/, "", $4); print $4; exit }')
+printf '%s\n' "$PERSISTENT_FILE" > "${STATE_DIR}/target"
+printf '%s\n' "$INTERFACE" > "${STATE_DIR}/interface"
+printf '%s\n' "$PREVIOUS_ADDRESS" > "${STATE_DIR}/previous_address"
+
+# Until the rollback is armed, a failure restores the previous file.
 RESTORE_PENDING=1
+install -o root -g root -m 600 "$CONFIG_FILE" "$PERSISTENT_FILE" || {
+    rm -rf "$STATE_DIR"
+    fail "Could not save the network configuration."
+}
 
-printf '\n%s\n' "Testing the proposed network configuration."
-if ! netplan try --config-file "$CONFIG_FILE" --timeout "$ROLLBACK_TIMEOUT" 2>&1 |
-    tee "${TMP_DIR}/netplan-try.log"; then
-    restore_previous_config
-    fail "Netplan could not apply the proposed configuration; the previous configuration was restored."
+if ! install_rollback_units; then
+    remove_rollback_units
+    rm -rf "$STATE_DIR"
+    fail "Could not arm the automatic rollback; nothing was changed."
 fi
-if ! grep -Fxq "Configuration accepted." "${TMP_DIR}/netplan-try.log"; then
-    restore_previous_config
-    fail "The network configuration was not confirmed; the previous configuration was restored."
-fi
-
-install -o root -g root -m 600 "$CONFIG_FILE" "$PERSISTENT_FILE" ||
-    fail "Could not persist the network configuration; restoring the previous configuration."
-
-if ! netplan generate || ! netplan apply; then
-    restore_previous_config
-    fail "Could not persistently apply the network configuration; the previous configuration was restored."
-fi
-
+# The rollback timer now owns the previous configuration.
 RESTORE_PENDING=0
-printf 'Network configuration for %s saved in %s.\n' "$INTERFACE" "$PERSISTENT_FILE"
+
+if [ "$IPV4_MODE" = static ]; then
+    NEW_ADDRESS=${IPV4_ADDRESS%/*}
+elif [ "$IPV6_MODE" = static ]; then
+    NEW_ADDRESS=${IPV6_ADDRESS%/*}
+else
+    NEW_ADDRESS=
+fi
+
+printf '\n%s\n' "The new network configuration is saved. The system reboots in ${REBOOT_DELAY} seconds to apply it; this session will be closed."
+if [ -n "$NEW_ADDRESS" ]; then
+    printf '%s\n' "After the restart, reconnect with:  ssh ${SUDO_USER:-<user>}@${NEW_ADDRESS}"
+else
+    printf '%s\n' "The new address comes from DHCP: look it up in the DHCP server's leases or the hypervisor's VM summary."
+fi
+printf '%s\n' \
+    "Then confirm the change with:       sudo change-ip --confirm" \
+    "Without confirmation within $((CONFIRM_TIMEOUT / 60)) minutes after the restart, the previous configuration is restored."
+
+logger -t propstat-change-ip "Network change on ${INTERFACE} saved; rebooting to apply it"
+if ! systemd-run --quiet --collect --on-active="${REBOOT_DELAY}s" /bin/systemctl reboot; then
+    printf '%s\n' "Could not schedule the reboot. Reboot now with: sudo reboot" >&2
+    exit 1
+fi
+exit 0

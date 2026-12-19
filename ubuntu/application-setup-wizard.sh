@@ -130,7 +130,7 @@ ${PS_DARK_BLUE}${PS_BOLD}iiiii  iiiiii ii  ii  iiiii     ii   ii   iiiiiii  ii${
 ${PS_DARK_BLUE}${PS_BOLD}ii     ii  ii iiiiii  ii     iiiiii  ii   ii   ii  ii${NC}  
 
 =========================================================
-${PS_GREEN}${PS_BOLD}Propstat Installation Wizard${NC}
+${PS_GREEN}${PS_BOLD}Propstat Environment Installation Wizard${NC}
 =========================================================
 
 Non-Commercial use is free of charge, please consult our
@@ -160,7 +160,7 @@ while true; do
 
     case "$reply" in
         y|Y|yes|YES|Yes)
-            printf '%s\n' "${PS_GREEN}${PS_BOLD}You have accepted the license terms.${NC}"
+            printf '%s\n' "${PS_BOLD}You have accepted the license terms.${NC}"
             log_info "PROPSTAT License accepted."
             break
             ;;
@@ -183,13 +183,13 @@ done
 log_info "Requesting acceptance of the Propstat Privacy Policy."
 
 while true; do
-    printf "${PS_GREEN}${PS_BOLD}Do you accept the privacy policy? [y/n]: ${NC}"
-    printf "${PS_GREY}${PS_BOLD}https://propstat.org/privacy/ ${NC}"
+    printf '%s' "${PS_GREY}${PS_BOLD}Privacy Policy:https://propstat.org/privacy/ ${NC}"
+    printf '%s\n' "${PS_GREEN}${PS_BOLD}Do you accept the privacy policy? [y/n]: ${NC}"
     read -r reply
 
     case "$reply" in
         y|Y|yes|YES|Yes)
-            printf '%s\n' "${PS_GREEN}${PS_BOLD}You have accepted the privacy policy.${NC}"
+            printf '%s\n' "${PS_BOLD}You have accepted the privacy policy.${NC}"
             log_info "PROPSTAT Privacy Policy accepted."
             break
             ;;
@@ -209,11 +209,11 @@ done
 # Network Step and Resume
 # ==========================================
 
-# Over SSH, a new address ends this session in the middle of the setup.
-# run_network_step records that the setup reached this step; when the setup is
-# started again after reconnecting, it resumes with the steps that follow.
+# A network change reboots the system, which ends this session in the middle
+# of the setup. run_network_step records that the setup reached this step;
+# when the setup is started again after the restart, it resumes from there.
 
-# Configure the network; stop the setup if the change ends this session.
+# Configure the network; stop the setup when the change reboots the system.
 run_network_step() {
     install -d -m 755 "$(dirname "$RESUME_FILE")"
     : > "$RESUME_FILE"
@@ -224,15 +224,15 @@ run_network_step() {
         network_rc=$?
     fi
 
-    # Over SSH, change-ip applies the change outside this session and waits
-    # for confirmation from a new connection: stop here and resume later.
+    # A saved change waits for confirmation, and change-ip has scheduled the
+    # reboot that applies it: stop here and resume after the restart.
     if /usr/bin/change-ip --status >/dev/null 2>&1; then
-        log_notice "Setup paused for a network change over SSH."
+        log_notice "Setup paused for a network change; the system reboots."
         printf '\n%s\n' \
-            "${PS_ORANGE}${PS_BOLD}The setup is paused.${NC}" \
+            "${PS_ORANGE}${PS_BOLD}The setup is paused while the system reboots.${NC}" \
             "After reconnecting, continue it with:" \
             "  sudo sh ${REPO_DIR}/ubuntu/application-setup-wizard.sh" \
-            "It confirms the new network configuration and finishes the remaining steps."
+            "It shows the new network settings for confirmation and finishes the remaining steps."
         exit 0
     fi
 
@@ -264,15 +264,17 @@ if [ -f "$RESUME_FILE" ]; then
     printf '%s\n' "${PS_GREEN}${PS_BOLD}Resuming the setup after the network configuration.${NC}"
 fi
 
-# A network change made over SSH waits for confirmation and rolls back on its
-# own. Settle it first: a rollback during the setup would end this session.
+# A network change waits for confirmation and rolls back on its own. Settle
+# it first, in one question: a rollback during the setup would end this session.
 if [ -x /usr/bin/change-ip ] && /usr/bin/change-ip --status >/dev/null 2>&1; then
+    # Shows the new settings and the time left before the automatic rollback.
     /usr/bin/change-ip --status || true
     printf '%s\n' \
-        "1) Keep the new network configuration and continue" \
-        "2) Undo the change"
+        "1) Keep these settings and continue" \
+        "2) Edit the network settings (the system reboots again)" \
+        "3) Undo the change and restore the previous settings"
     while true; do
-        printf '%s' "${PS_GREEN}${PS_BOLD}Choose an option (1-2): ${NC}"
+        printf '%s' "${PS_GREEN}${PS_BOLD}Choose an option (1-3): ${NC}"
         read -r reply
         case "$reply" in
             1)
@@ -281,28 +283,34 @@ if [ -x /usr/bin/change-ip ] && /usr/bin/change-ip --status >/dev/null 2>&1; the
                 break
                 ;;
             2)
+                # This connection proves the current settings work: keep them
+                # as the fallback for the next change.
+                /usr/bin/change-ip --confirm
+                log_notice "Network change confirmed from the setup wizard; editing again."
+                run_network_step
+                break
+                ;;
+            3)
                 log_notice "Network change rolled back from the setup wizard."
                 /usr/bin/change-ip --rollback
                 printf '%s\n' "After reconnecting, run the setup again to continue."
                 exit 0
                 ;;
             *)
-                printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please choose 1 or 2.${NC}"
+                printf '%s\n' "${PS_RED}${PS_BOLD}Invalid option. Please choose 1-3.${NC}"
                 ;;
         esac
     done
 elif [ "$RESUMING" -eq 1 ]; then
+    # The change was confirmed already, or rolled back after the time ran out.
     printf '%s\n' \
-        "The network change is no longer waiting for confirmation: it was confirmed already," \
+        "No network change is waiting for confirmation: it was confirmed already," \
         "or it was rolled back because it was not confirmed in time."
     /usr/bin/change-ip --list || true
-fi
-
-if [ "$RESUMING" -eq 1 ]; then
     . /usr/bin/confirm_continue
     RETRY_NETWORK=0
     confirm_continue -n \
-        -startmsg="Do you want to change the network settings again?" \
+        -startmsg="Do you want to change the network settings?" \
         -endmsg= \
         msg_no="Keeping the current network configuration." \
         on_no=":" \
@@ -310,6 +318,10 @@ if [ "$RESUMING" -eq 1 ]; then
     if [ "$RETRY_NETWORK" -eq 1 ]; then
         run_network_step
     fi
+fi
+
+if [ "$RESUMING" -eq 1 ]; then
+    . /usr/bin/confirm_continue
     finish_setup
 fi
 
@@ -471,7 +483,9 @@ elif [ -e "$REPO_DIR" ]; then
     exit 1
 else
     # Clone the repository, including its history, into a persistent location.
-    git clone --sparse --branch main "$REPO_URL" "$REPO_DIR"
+    # --filter=blob:none downloads file contents only for the checked-out
+    # paths, so virtio-drivers-mirror and win2k5 are never transferred.
+    git clone --sparse --filter=blob:none --branch main "$REPO_URL" "$REPO_DIR"
 fi
 
 # Check out strategies and helpers. Cone mode also includes scripts directly

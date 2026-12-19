@@ -9,5 +9,5 @@ powershell -NoP -EP Bypass -C "saps powershell -Verb RunAs '-NoP -EP Bypass -NoE
 ```
 ## Ubuntu Application Installer
 ```
-sh -c 'tmp=$(mktemp) || exit 1; url="https://raw.githubusercontent.com/propstat/server-templates/main/ubuntu/application-setup-wizard.sh"; url="$url?nocache=$(date +%s)"; if command -v curl >/dev/null 2>&1; then curl -fsSL "$url" -o "$tmp"; elif command -v wget >/dev/null 2>&1; then wget -qO "$tmp" "$url"; else echo "Error: need curl or wget" >&2; exit 1; fi; chmod +x "$tmp"; sh "$tmp"'
+sh -c 'tmp=$(mktemp) || exit 1; url="https://raw.githubusercontent.com/propstat/server-templates/main/ubuntu/application-setup-wizard.sh"; url="$url?nocache=$(date +%s)"; if command -v curl >/dev/null 2>&1; then curl -fsSL "$url" -o "$tmp"; elif command -v wget >/dev/null 2>&1; then wget -qO "$tmp" "$url"; else printf "Error: need curl or wget\n" >&2; exit 1; fi; chmod +x "$tmp"; sh "$tmp"'
 ```

@@ -12,6 +12,10 @@ confirm_continue() {
     _tty="${CONFIRM_TTY:-/dev/tty}"
     _on_y=""  _on_n=""
     _tty_save=""
+    # The start message is always green and bold; fall back to the Propstat
+    # values when the caller has not defined the palette.
+    _cc_start_style="${PS_GREEN:-$(printf '\033[38;2;92;170;127m')}${PS_BOLD:-$(printf '\033[1m')}"
+    _cc_reset="${NC:-$(printf '\033[0m')}"
 
     while [ $# -gt 0 ]; do
         case $1 in
@@ -51,8 +55,13 @@ confirm_continue() {
     }
 
     # Restore terminal on unexpected exit (SIGINT, SIGTERM, etc.)
+    # Must always succeed: as an EXIT trap under set -e, a failure here would
+    # replace the caller's exit status.
     _cc_restore() {
-        [ -n "$_tty_save" ] && stty "$_tty_save" < "$_tty" 2>/dev/null
+        if [ -n "$_tty_save" ]; then
+            stty "$_tty_save" < "$_tty" 2>/dev/null || :
+        fi
+        return 0
     }
     trap _cc_restore EXIT INT TERM
 
@@ -64,7 +73,7 @@ confirm_continue() {
     }
 
     if [ "$_quiet" -eq 1 ]; then
-        printf '%s\n' "$_msg_start" >&2
+        printf '%s%s%s\n' "$_cc_start_style" "$_msg_start" "$_cc_reset" >&2
         if [ "$_default" = y ]; then
             _cc_yes; return
         else
@@ -76,7 +85,7 @@ confirm_continue() {
         [ "$_default" = y ] && _msg_prompt="Proceed? [Y/n]: " || _msg_prompt="Proceed? [y/N]: "
     fi
 
-    printf '%s\n' "$_msg_start" >&2
+    printf '%s%s%s\n' "$_cc_start_style" "$_msg_start" "$_cc_reset" >&2
 
     while :; do
         printf '%s' "$_msg_prompt" >&2

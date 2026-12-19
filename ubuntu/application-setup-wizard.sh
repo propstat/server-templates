@@ -54,6 +54,17 @@ log_error() {
 }
 
 # ==============================================================================
+# Checks for a Supported System
+# ==============================================================================
+
+if [ "$(uname -s)" != Linux ] || ! command -v apt-get >/dev/null 2>&1; then
+    printf '%s\n' "${PS_RED}${PS_BOLD}Error: Propstat can only be installed on Ubuntu or another Debian-based Linux with apt-get.${NC}" >&2
+    printf '%s\n' "${PS_RED}${PS_BOLD}Detected system: $(uname -s). Run this installer on the target server.${NC}" >&2
+    log_error "Installation aborted: unsupported system $(uname -s) or apt-get missing."
+    exit 1
+fi
+
+# ==============================================================================
 # Checks for Root Privileges
 # ==============================================================================
 
@@ -188,6 +199,14 @@ log_info "Propstat License accepted, proceeding with installation."
 # Accept the Privacy Policy
 # ==========================================
 
+cat << EOF
+
+=========================================================
+${PS_GREEN}${PS_BOLD}Privacy Policy${NC}
+=========================================================
+
+EOF
+
 log_info "Requesting acceptance of the Propstat Privacy Policy."
 
 while true; do
@@ -212,6 +231,15 @@ while true; do
             ;;
     esac
 done
+
+cat << EOF
+
+=========================================================
+${PS_GREEN}${PS_BOLD}Network Configuration${NC}
+=========================================================
+
+EOF
+
 
 # ==========================================
 # Network Step and Resume
@@ -255,7 +283,7 @@ finish_setup() {
     # Automatic Updates
     confirm_continue -y \
         -startmsg="Do you want to update your Ubuntu Server automatically?" \
-        on_no="echo 'The machine will not automatically update and reboot.'" \
+        on_no="printf '%s\n' 'The machine will not automatically update and reboot.'" \
         on_yes="autoupdate"
 
     rm -f "$RESUME_FILE"
@@ -563,7 +591,7 @@ if [ -n "$PUBLIC_IP" ]; then
     confirm_continue -y \
         -startmsg="Is this the correct public IP address?" \
         -endmsg= \
-        msg_yes="Keeping the current network configuration." \
+        msg_yes="Public IP confirmed." \
         msg_no="Starting network configuration." \
         on_no="CONFIGURE_NETWORK=1"
 else
@@ -575,7 +603,7 @@ if [ "$CONFIGURE_NETWORK" -eq 0 ]; then
     confirm_continue -n \
         -startmsg="Do you want to configure your network settings?" \
         -endmsg= \
-        on_no="echo 'No network settings will be changed.'" \
+        on_no="printf '%s\n' 'No network settings will be changed.'" \
         on_yes="CONFIGURE_NETWORK=1"
 fi
 

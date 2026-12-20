@@ -25,14 +25,10 @@ CLOUD_CFG_FILE="${CLOUD_CFG_DIR}/99-propstat-hostname.cfg"
 CONFIG_DIR="/etc/netplan"
 CONFIG_PREFIX="99-propstat"
 CONFIG_MARKER="# Managed by Propstat network-settings.sh"
-# Files written before change_ip.sh was merged into this script.
-LEGACY_CONFIG_MARKER="# Managed by Propstat change_ip.sh"
 CONFIRM_TIMEOUT=600
 REBOOT_DELAY=10
-# These names predate the merge; keep them so a change waiting for
-# confirmation on an existing machine is still found.
-STATE_DIR="/var/lib/propstat/change-ip"
-ROLLBACK_UNIT="propstat-change-ip-rollback"
+STATE_DIR="/var/lib/propstat/network-settings"
+ROLLBACK_UNIT="propstat-network-settings-rollback"
 ROLLBACK_SERVICE_FILE="/etc/systemd/system/${ROLLBACK_UNIT}.service"
 ROLLBACK_TIMER_FILE="/etc/systemd/system/${ROLLBACK_UNIT}.timer"
 LOG_TAG="propstat-network-settings"
@@ -45,8 +41,8 @@ usage() {
         "Without an option, the name is shown and can be changed, then the IP settings." \
         "" \
         "  --hostname  Show the hostname and domain and optionally change them." \
-        "  --ip        Configure a physical Ethernet adapter. The system reboots to" \
-        "              apply the change, which must then be confirmed within" \
+        "  --ip        Configure a physical Ethernet adapter, untagged or on a VLAN." \
+        "              The system reboots to apply the change, which must then be confirmed within" \
         "              $((CONFIRM_TIMEOUT / 60)) minutes, otherwise the previous configuration is restored." \
         "  --list      Show interface addresses." \
         "  --status    Show an IP change waiting for confirmation, with its settings" \
@@ -202,6 +198,14 @@ is_listed_interface() {
         ""|*[!a-zA-Z0-9_.-]*) return 1 ;;
     esac
     printf '%s\n' "$INTERFACES" | grep -Fxq "$1"
+}
+
+# An 802.1Q VLAN ID: 1-4094, without leading zeros.
+is_vlan_id() {
+    case $1 in
+        ""|0*|*[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 4 ] && [ "$1" -le 4094 ]
 }
 
 # One DNS label: 1-63 lowercase letters, digits or hyphens, no hyphen at either end.
@@ -411,8 +415,23 @@ change_pending() {
     [ -f "${STATE_DIR}/target" ]
 }
 
-is_managed_config() {
-    grep -Fxq -e "$CONFIG_MARKER" -e "$LEGACY_CONFIG_MARKER" "$1"
+# Print the adapter and the VLAN interfaces on top of it, one per line.
+# "ip -o link show" lists a VLAN as "eth0.100@eth0".
+adapter_devices() {
+    ip -o link show | awk -F': ' -v parent="$1" '
+        $2 == parent { print $2; next }
+        {
+            suffix = "@" parent
+            n = length($2) - length(suffix)
+            if (n > 0 && substr($2, n + 1) == suffix) print substr($2, 1, n)
+        }'
+}
+
+# First IPv4 address on the adapter or one of its VLANs.
+adapter_ipv4() {
+    for device in $(adapter_devices "$1"); do
+        ip -o -4 address show dev "$device"
+    done | awk '{ sub(/\/.*/, "", $4); print $4; exit }'
 }
 
 # The rollback is a persistent timer that starts at boot and fires
@@ -469,9 +488,11 @@ status_change() {
     target=$(cat "${STATE_DIR}/target")
     printf 'A network change on %s is waiting for confirmation.\n' "$interface"
     printf '%s\n' "New settings:"
-    grep -Fxv -e "$CONFIG_MARKER" -e "$LEGACY_CONFIG_MARKER" "$target" | sed 's/^/  /'
+    sed -e "/^${CONFIG_MARKER}\$/d" -e 's/^/  /' "$target"
     printf '%s\n' "Current addresses:"
-    ip -brief address show dev "$interface" 2>/dev/null | sed 's/^/  /' || true
+    for device in $(adapter_devices "$interface" 2>/dev/null); do
+        ip -brief address show dev "$device" 2>/dev/null | sed 's/^/  /' || true
+    done
     if systemctl is-active --quiet "${ROLLBACK_UNIT}.timer"; then
         uptime_seconds=$(cut -d. -f1 /proc/uptime)
         left=$((CONFIRM_TIMEOUT - uptime_seconds))
@@ -565,6 +586,7 @@ cleanup() {
 # Configure an adapter, save the change and reboot to apply it. Does not return
 # once a change is saved.
 change_ip() {
+    [ -d "$CONFIG_DIR" ] || fail "Netplan configuration directory not found: $CONFIG_DIR"
     if change_pending; then
         fail "A network change is waiting for confirmation. Run 'network-settings --confirm' to keep it or 'network-settings --rollback' to undo it."
     fi
@@ -592,6 +614,21 @@ change_ip() {
             break
         fi
     done
+
+    # With a VLAN, the addresses live on the tagged interface and the adapter
+    # itself only carries the VLAN.
+    ask "VLAN ID (1-4094, leave blank for an untagged network): " is_vlan_id \
+        "Invalid VLAN ID. Enter a number from 1 to 4094, or leave it blank." optional
+    VLAN_ID=$REPLY
+    if [ -n "$VLAN_ID" ]; then
+        # Interface names are limited to 15 characters.
+        VLAN_INTERFACE="${INTERFACE}.${VLAN_ID}"
+        [ "${#VLAN_INTERFACE}" -le 15 ] || VLAN_INTERFACE="vlan${VLAN_ID}"
+        printf 'The IP settings below apply to VLAN %s (interface %s on %s).\n' \
+            "$VLAN_ID" "$VLAN_INTERFACE" "$INTERFACE"
+    else
+        VLAN_INTERFACE=
+    fi
 
     read_mode 4
     IPV4_MODE=$MODE
@@ -636,7 +673,7 @@ change_ip() {
     trap 'exit 1' HUP INT TERM
 
     if [ -e "$PERSISTENT_FILE" ]; then
-        if ! is_managed_config "$PERSISTENT_FILE"; then
+        if ! grep -Fxq "$CONFIG_MARKER" "$PERSISTENT_FILE"; then
             fail "Refusing to overwrite an unmanaged Netplan file: $PERSISTENT_FILE"
         fi
         cp -p "$PERSISTENT_FILE" "$BACKUP_FILE" ||
@@ -646,7 +683,19 @@ change_ip() {
 
     {
         printf '%s\n' "$CONFIG_MARKER" "network:" "  version: 2" "  ethernets:" "    ${INTERFACE}:"
+        if [ -n "$VLAN_ID" ]; then
+            printf '%s\n' \
+                "      dhcp4: false" \
+                "      dhcp6: false" \
+                "      accept-ra: false" \
+                "      link-local: []" \
+                "  vlans:" \
+                "    ${VLAN_INTERFACE}:" \
+                "      id: ${VLAN_ID}" \
+                "      link: ${INTERFACE}"
+        fi
 
+        # The IP settings, for the adapter or its VLAN.
         case $IPV4_MODE in
             dhcp) printf '%s\n' "      dhcp4: true" ;;
             *) printf '%s\n' "      dhcp4: false" ;;
@@ -705,8 +754,7 @@ change_ip() {
     if [ "$HAD_PREVIOUS" -eq 1 ]; then
         install -o root -g root -m 600 "$BACKUP_FILE" "${STATE_DIR}/previous.yaml"
     fi
-    PREVIOUS_ADDRESS=$(ip -o -4 address show dev "$INTERFACE" |
-        awk '{ sub(/\/.*/, "", $4); print $4; exit }')
+    PREVIOUS_ADDRESS=$(adapter_ipv4 "$INTERFACE")
     printf '%s\n' "$PERSISTENT_FILE" > "${STATE_DIR}/target"
     printf '%s\n' "$INTERFACE" > "${STATE_DIR}/interface"
     printf '%s\n' "$PREVIOUS_ADDRESS" > "${STATE_DIR}/previous_address"
@@ -744,7 +792,7 @@ change_ip() {
         "Then confirm the change with:       sudo network-settings --confirm" \
         "Without confirmation within $((CONFIRM_TIMEOUT / 60)) minutes after the restart, the previous configuration is restored."
 
-    logger -t "$LOG_TAG" "Network change on ${INTERFACE} saved; rebooting to apply it"
+    logger -t "$LOG_TAG" "Network change on ${INTERFACE}${VLAN_ID:+ (VLAN ${VLAN_ID})} saved; rebooting to apply it"
     if ! systemd-run --quiet --collect --on-active="${REBOOT_DELAY}s" /bin/systemctl reboot; then
         printf '%s\n' "Could not schedule the reboot. Reboot now with: sudo reboot" >&2
         exit 1
@@ -771,11 +819,9 @@ esac
 
 case $ACTION in
     ip)
-        [ -d "$CONFIG_DIR" ] || fail "Netplan configuration directory not found: $CONFIG_DIR"
         change_ip
         ;;
     all)
-        [ -d "$CONFIG_DIR" ] || fail "Netplan configuration directory not found: $CONFIG_DIR"
         printf '\n'
         CHANGE_IP=0
         confirm_continue -n \

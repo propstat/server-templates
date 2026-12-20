@@ -245,15 +245,15 @@ run_network_step() {
     install -d -m 755 "$(dirname "$RESUME_FILE")"
     : > "$RESUME_FILE"
     printf '\n%s\n' "Starting network configuration."
-    if /usr/bin/change-ip; then
+    if /usr/bin/network-settings --ip; then
         network_rc=0
     else
         network_rc=$?
     fi
 
-    # A saved change waits for confirmation, and change-ip has scheduled the
+    # A saved change waits for confirmation, and the helper has scheduled the
     # reboot that applies it: stop here and resume after the restart.
-    if /usr/bin/change-ip --status >/dev/null 2>&1; then
+    if /usr/bin/network-settings --status >/dev/null 2>&1; then
         log_notice "Setup paused for a network change; the system reboots."
         printf '\n%s\n' \
             "${PS_ORANGE}${PS_BOLD}The setup is paused while the system reboots.${NC}" \
@@ -293,9 +293,9 @@ fi
 
 # A network change waits for confirmation and rolls back on its own. Settle
 # it first, in one question: a rollback during the setup would end this session.
-if [ -x /usr/bin/change-ip ] && /usr/bin/change-ip --status >/dev/null 2>&1; then
+if [ -x /usr/bin/network-settings ] && /usr/bin/network-settings --status >/dev/null 2>&1; then
     # Shows the new settings and the time left before the automatic rollback.
-    /usr/bin/change-ip --status || true
+    /usr/bin/network-settings --status || true
     printf '%s\n' \
         "1) Keep these settings and continue" \
         "2) Edit the network settings (the system reboots again)" \
@@ -305,21 +305,21 @@ if [ -x /usr/bin/change-ip ] && /usr/bin/change-ip --status >/dev/null 2>&1; the
         read -r reply
         case "$reply" in
             1)
-                /usr/bin/change-ip --confirm
+                /usr/bin/network-settings --confirm
                 log_notice "Network change confirmed from the setup wizard."
                 break
                 ;;
             2)
                 # This connection proves the current settings work: keep them
                 # as the fallback for the next change.
-                /usr/bin/change-ip --confirm
+                /usr/bin/network-settings --confirm
                 log_notice "Network change confirmed from the setup wizard; editing again."
                 run_network_step
                 break
                 ;;
             3)
                 log_notice "Network change rolled back from the setup wizard."
-                /usr/bin/change-ip --rollback
+                /usr/bin/network-settings --rollback
                 printf '%s\n' "After reconnecting, run the setup again to continue."
                 exit 0
                 ;;
@@ -333,7 +333,7 @@ elif [ "$RESUMING" -eq 1 ]; then
     printf '%s\n' \
         "No network change is waiting for confirmation: it was confirmed already," \
         "or it was rolled back because it was not confirmed in time."
-    /usr/bin/change-ip --list || true
+    /usr/bin/network-settings --list || true
     . /usr/bin/confirm_continue
     RETRY_NETWORK=0
     confirm_continue -n \
@@ -434,8 +434,7 @@ if [ "$ACTION" = remove ]; then
         /usr/bin/confirm_continue \
         /usr/bin/cf-ip \
         /usr/bin/autoupdate \
-        /usr/bin/change-ip \
-        /usr/bin/change-fqdn \
+        /usr/bin/network-settings \
         /usr/bin/timezone
     rm -rf "$REPO_DIR"
     rm -f "$RESUME_FILE" /etc/apt/apt.conf.d/60propstat-autoupdate
@@ -538,8 +537,7 @@ ln -sfn "$REPO_DIR/ubuntu/propstatinstaller.sh" /usr/bin/propstatinstaller
 ln -sfn "$REPO_DIR/ubuntu/helpers/confirm_continue.sh" /usr/bin/confirm_continue
 ln -sfn "$REPO_DIR/ubuntu/helpers/cf-ip.sh" /usr/bin/cf-ip
 ln -sfn "$REPO_DIR/ubuntu/helpers/autoupdate.sh" /usr/bin/autoupdate
-ln -sfn "$REPO_DIR/ubuntu/helpers/change_ip.sh" /usr/bin/change-ip
-ln -sfn "$REPO_DIR/ubuntu/helpers/change_fqdn.sh" /usr/bin/change-fqdn
+ln -sfn "$REPO_DIR/ubuntu/helpers/network-settings.sh" /usr/bin/network-settings
 ln -sfn "$REPO_DIR/ubuntu/helpers/timezone.sh" /usr/bin/timezone
 
 printf '%s\n' "Scheduling daily Cloudflare IP range updates."
@@ -571,7 +569,7 @@ systemctl enable --now propstat-cf-ip.timer
 . /usr/bin/confirm_continue
 
 # Show the hostname and domain and offer to change them.
-if ! /usr/bin/change-fqdn; then
+if ! /usr/bin/network-settings --hostname; then
     printf '%s\n' "${PS_RED}${PS_BOLD}The hostname could not be changed; continuing with the current one.${NC}"
 fi
 

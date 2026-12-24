@@ -171,9 +171,16 @@ EOF
 
 log_info "Requesting acceptance of the Propstat License."
 
+# Input ended (Ctrl-D or no terminal) before the question was answered.
+abort_no_answer() {
+    printf '\n%s\n' "${PS_RED}${PS_BOLD}No answer received; installation aborted.${NC}"
+    log_error "PROPSTAT $1 not answered and installation aborted."
+    exit 1
+}
+
 while true; do
-    printf "${PS_GREEN}${PS_BOLD}Do you accept the license terms? [y/n]: ${NC}"
-    read -r reply
+    printf '%s' "${PS_GREEN}${PS_BOLD}Do you accept the license terms? [y/n]: ${NC}"
+    read -r reply || abort_no_answer "License"
 
     case "$reply" in
         y|Y|yes|YES|Yes)
@@ -215,8 +222,8 @@ EOF
 log_info "Requesting acceptance of the Propstat Privacy Policy."
 
 while true; do
-    printf '%s\n' "${PS_GREEN}${PS_BOLD}Do you accept the privacy policy? [y/n]: ${NC}"
-    read -r reply
+    printf '%s' "${PS_GREEN}${PS_BOLD}Do you accept the privacy policy? [y/n]: ${NC}"
+    read -r reply || abort_no_answer "Privacy Policy"
 
     case "$reply" in
         y|Y|yes|YES|Yes)
@@ -582,6 +589,7 @@ fi
 
 # Show the timezone and offer to change it, before the update reboot time is
 # chosen in local time.
+
 if ! /usr/bin/timezone; then
     printf '%s\n' "${PS_RED}${PS_BOLD}The timezone could not be changed; continuing with the current one.${NC}"
 fi

@@ -52,13 +52,21 @@ else
     fi
 
     # The local time follows the system timezone; UTC is shown for comparison.
+    
+cat << EOF
+
+=========================================================
+${PS_GREEN}${PS_BOLD}Time Zone Setting${NC}
+=========================================================
+
+EOF
+    
     LOCAL_TIME=$(date '+%Y-%m-%d %H:%M')
     UTC_TIME=$(date -u '+%H:%M')
 
     REQUEST_CHANGE=0
     confirm_continue -y \
-        -startmsg="Timezone: ${CURRENT_TIMEZONE}, local time: ${LOCAL_TIME} (UTC ${UTC_TIME})" \
-        msg_prompt="Is this correct? [Y/n]: " \
+        -startmsg="The current Timezone is ${CURRENT_TIMEZONE}, local time: ${LOCAL_TIME} (UTC ${UTC_TIME}), do you want to change it? [Y/n]" \
         -endmsg= \
         msg_yes="Keeping the timezone ${CURRENT_TIMEZONE}." \
         msg_no="Changing the timezone." \

@@ -437,7 +437,10 @@ if [ "$ACTION" = remove ]; then
         /usr/bin/network-settings \
         /usr/bin/timezone
     rm -rf "$REPO_DIR"
-    rm -f "$RESUME_FILE" /etc/apt/apt.conf.d/60propstat-autoupdate
+    rm -f "$RESUME_FILE" /etc/apt/apt.conf.d/60propstat-autoupdate \
+        /etc/systemd/system/apt-daily-upgrade.service.d/propstat-refresh.conf
+    rmdir /etc/systemd/system/apt-daily-upgrade.service.d 2>/dev/null || true
+    systemctl daemon-reload
     printf '%s\n' "The Propstat Applications and their scheduled tasks have been removed."
     log_notice "Propstat Scripts removed."
     exit 0

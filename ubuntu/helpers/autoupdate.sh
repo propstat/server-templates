@@ -13,6 +13,9 @@ CONFIG_FILE="/etc/apt/apt.conf.d/60propstat-autoupdate"
 CONFIG_MARKER="// Managed by Propstat autoupdate.sh"
 APT_TIMERS="apt-daily.timer apt-daily-upgrade.timer"
 DEFAULT_REBOOT_TIME="04:00"
+# apt-daily-upgrade installs from the package lists apt-daily fetched, which
+# may be many hours old; this drop-in refreshes them right before each upgrade.
+REFRESH_DROPIN="/etc/systemd/system/apt-daily-upgrade.service.d/propstat-refresh.conf"
 
 usage() {
     printf '%s\n' \
@@ -65,6 +68,11 @@ show_status() {
         "Unattended upgrade (days):" "$(apt_value APT::Periodic::Unattended-Upgrade)" \
         "Automatic reboot:" "$(apt_value Unattended-Upgrade::Automatic-Reboot)" \
         "Reboot time:" "$(apt_value Unattended-Upgrade::Automatic-Reboot-Time)"
+    if [ -f "$REFRESH_DROPIN" ]; then
+        printf '  %-34s %s\n' "Package lists refreshed:" "right before each upgrade"
+    else
+        printf '  %-34s %s\n' "Package lists refreshed:" "by apt-daily.timer only"
+    fi
     for timer in $APT_TIMERS; do
         printf '  %-34s %s, %s\n' "${timer}:" \
             "$(systemctl is-enabled "$timer" 2>/dev/null || true)" \
@@ -230,6 +238,19 @@ EOF
 
 install -o root -g root -m 644 "$TMP_FILE" "$CONFIG_FILE" ||
     fail "Could not write $CONFIG_FILE."
+
+# The leading "-" lets the upgrade run with the cached lists if the refresh
+# fails, for example when the network is down.
+install -d -o root -g root -m 755 "$(dirname "$REFRESH_DROPIN")" ||
+    fail "Could not create $(dirname "$REFRESH_DROPIN")."
+printf '%s\n' \
+    "# Managed by Propstat autoupdate.sh: refresh the package lists right before each upgrade." \
+    "[Service]" \
+    "ExecStartPre=-/usr/bin/apt-get update -qq" > "$TMP_FILE"
+install -o root -g root -m 644 "$TMP_FILE" "$REFRESH_DROPIN" ||
+    fail "Could not write $REFRESH_DROPIN."
+systemctl daemon-reload ||
+    fail "Could not reload the systemd configuration."
 
 # shellcheck disable=SC2086 # APT_TIMERS is a list of unit names
 systemctl enable --now $APT_TIMERS ||

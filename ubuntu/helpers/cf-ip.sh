@@ -20,13 +20,24 @@ CFIPS_FILE="${CONFIG_DIR}/cfips.yaml"
 
 IP_URL="https://api.cloudflare.com/client/v4/ips"
 
-LOG_TAG="propstat-cfips"
+# ==============================================================================
+# PROPSTAT LOGGING
+# ==============================================================================
 
-# Write messages to the system journal via syslog.
-log() {
-    priority=$1
-    shift
-    logger -p "daemon.${priority}" -t "$LOG_TAG" -- "$*"
+log_info() {
+    logger -t Propstat -p user.info "$1"
+}
+
+log_notice() {
+    logger -t Propstat -p user.notice "$1"
+}
+
+log_warning() {
+    logger -t Propstat -p user.warning "$1"
+}
+
+log_error() {
+    logger -t Propstat -p user.err "$1"
 }
 
 TMP_JSON=""
@@ -38,7 +49,7 @@ on_exit() {
     status=$?
     rm -f "$TMP_JSON" "$TMP_YAML"
     if [ "$status" -ne 0 ]; then
-        log err "Script terminated with exit status ${status}"
+        log_error "Script terminated with exit status ${status}"
     fi
 }
 
@@ -47,35 +58,35 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-log info "Starting Cloudflare IP range update"
+log_info "Starting Cloudflare IP range update"
 
-# Ensure curl, jq, logger, nginx and systemctl are available.
-for cmd in curl jq logger cmp install mktemp nginx systemctl; do
+# Ensure the commands for the update are available; Nginx is optional.
+for cmd in curl jq logger cmp install mktemp; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
-        log err "Required command not found: $cmd"
+        log_error "Required command not found: $cmd"
         exit 1
     fi
 done
 
 # Create the configuration directory with public read permissions.
 if ! install -d -o root -g root -m 755 "$CONFIG_DIR"; then
-    log err "Failed to create configuration directory: $CONFIG_DIR"
+    log_error "Failed to create configuration directory: $CONFIG_DIR"
     exit 1
 fi
 
 if ! chmod 755 "$CONFIG_DIR"; then
-    log err "Failed to set configuration directory permissions"
+    log_error "Failed to set configuration directory permissions"
     exit 1
 fi
 
 # Create temporary files; on_exit removes them.
 TMP_JSON=$(mktemp) || {
-    log err "Failed to create a temporary Cloudflare response file"
+    log_error "Failed to create a temporary Cloudflare response file"
     exit 1
 }
 
 TMP_YAML=$(mktemp) || {
-    log err "Failed to create a temporary IP configuration file"
+    log_error "Failed to create a temporary IP configuration file"
     exit 1
 }
 
@@ -83,7 +94,7 @@ TMP_YAML=$(mktemp) || {
 if ! curl --fail --silent --show-error --location \
     --proto '=https' --tlsv1.2 \
     "$IP_URL" -o "$TMP_JSON" 2>&1; then
-    log err "Failed to download Cloudflare IP ranges"
+    log_error "Failed to download Cloudflare IP ranges"
     exit 1
 fi
 
@@ -95,7 +106,7 @@ if ! jq -e '
     and (.result.ipv6_cidrs | type == "array" and length > 0 and
         all(.[]; type == "string" and test("^[^[:space:]]+$")))
 ' "$TMP_JSON" >/dev/null; then
-    log err "Cloudflare returned an invalid IP range response"
+    log_error "Cloudflare returned an invalid IP range response"
     exit 1
 fi
 
@@ -106,12 +117,12 @@ if ! jq -r '
     + ([.result.ipv6_cidrs[] | "  - " + tojson] | join("\n"))
     + "\n"
 ' "$TMP_JSON" > "$TMP_YAML"; then
-    log err "Failed to create the Cloudflare IP configuration"
+    log_error "Failed to create the Cloudflare IP configuration"
     exit 1
 fi
 
 if [ ! -s "$TMP_YAML" ]; then
-    log err "Cloudflare returned an empty IP configuration"
+    log_error "Cloudflare returned an empty IP configuration"
     exit 1
 fi
 
@@ -120,35 +131,37 @@ CHANGED=0
 # Compare and atomically update the combined IPv4 and IPv6 configuration.
 if ! cmp -s "$CFIPS_FILE" "$TMP_YAML"; then
     if install -o root -g root -m 644 "$TMP_YAML" "$CFIPS_FILE"; then
-        log notice "Updated Cloudflare IP ranges"
+        log_notice "Updated Cloudflare IP ranges"
         CHANGED=1
     else
-        log err "Failed to update $CFIPS_FILE"
+        log_error "Failed to update $CFIPS_FILE"
         exit 1
     fi
 elif ! chmod 644 "$CFIPS_FILE"; then
-    log err "Failed to set configuration file permissions"
+    log_error "Failed to set configuration file permissions"
     exit 1
 fi
 
-# Validate and restart Nginx only if ranges changed.
-if [ "$CHANGED" -eq 1 ]; then
-    log info "Validating Nginx configuration"
+# Validate and restart Nginx only if it is installed and the ranges changed.
+if ! command -v nginx >/dev/null 2>&1; then
+    log_info "Nginx is not installed; no restart required"
+elif [ "$CHANGED" -eq 0 ]; then
+    log_info "Cloudflare IP ranges unchanged; Nginx restart not required"
+else
+    log_info "Validating Nginx configuration"
 
     if nginx -t 2>&1; then
         if systemctl restart nginx 2>&1; then
-            log info "Nginx restarted successfully"
+            log_info "Nginx restarted successfully"
         else
-            log err "Failed to restart Nginx"
+            log_error "Failed to restart Nginx"
             exit 1
         fi
     else
-        log err "Nginx configuration validation failed; service not restarted"
+        log_error "Nginx configuration validation failed; service not restarted"
         exit 1
     fi
-else
-    log info "Cloudflare IP ranges unchanged; Nginx restart not required"
 fi
 
-log info "Cloudflare IP range update completed"
+log_info "Cloudflare IP range update completed"
 exit 0

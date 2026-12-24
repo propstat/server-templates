@@ -51,7 +51,7 @@ apt_value() {
 
 current_mode() {
     if [ -f "$CONFIG_FILE" ]; then
-        sed -n 's|^// Mode: ||p' "$CONFIG_FILE"
+        sed -n 's|^// Mode (all Packages / Security Only): ||p' "$CONFIG_FILE"
     else
         printf '%s\n' "not configured by Propstat (Ubuntu default: securityonly)"
     fi
@@ -154,10 +154,10 @@ if [ -z "$MODE" ]; then
     . "$(dirname "$(readlink -f "$0")")/confirm_continue.sh"
     confirm_continue -n \
         -startmsg="Install all package updates automatically, from every APT source including third-party ones? Answer no to install only security updates from Ubuntu." \
-        msg_prompt="All packages? [y/N]: " \
+        msg_prompt="Update all packages? [y/N]: " \
         -endmsg= \
-        msg_yes="Selected: all packages (allpackages)." \
-        msg_no="Selected: security updates only (securityonly)." \
+        msg_yes="Selected: All packages (allpackages) selected." \
+        msg_no="Selected: Security updates only (securityonly) selected." \
         on_yes="MODE=allpackages" \
         on_no="MODE=securityonly"
 

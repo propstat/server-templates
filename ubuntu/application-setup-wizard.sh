@@ -533,7 +533,7 @@ printf '%s\n' "Strategies installed successfully."
 printf '%s\n' "Linking installer commands to the project checkout."
 
 install -d /usr/bin
-ln -sfn "$REPO_DIR/ubuntu/propstatinstaller.sh" /usr/bin/propstatinstaller
+ln -sfn "$REPO_DIR/ubuntu/helpers/propstatinstaller.sh" /usr/bin/propstatinstaller
 ln -sfn "$REPO_DIR/ubuntu/helpers/confirm_continue.sh" /usr/bin/confirm_continue
 ln -sfn "$REPO_DIR/ubuntu/helpers/cf-ip.sh" /usr/bin/cf-ip
 ln -sfn "$REPO_DIR/ubuntu/helpers/autoupdate.sh" /usr/bin/autoupdate

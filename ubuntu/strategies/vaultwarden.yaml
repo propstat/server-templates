@@ -3,6 +3,7 @@
 name: vaultwarden
 ps_product: pwmanager
 description: Vaultwarden is a lightweight and self-hosted password manager.
+type: container
 environmentFile: /etc/propstat/conf/vaultwarden/vaultwarden.env
 iniFile: /etc/propstat/conf/vaultwarden/vaultwarden.ini
 license: https://github.com/dani-garcia/vaultwarden?tab=AGPL-3.0-1-ov-file
@@ -15,8 +16,10 @@ installation:
       - curl
       - podman
       - podman-compose
-      - lego
       - postgresql
+  
+  - psdependencies:
+      - lego
 
 variables:
   requires_env: yes

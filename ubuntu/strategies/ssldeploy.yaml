@@ -1,0 +1,24 @@
+%YAML 1.2
+---
+name: ssldeploy
+ps_product: ssldeploy
+description: SSL deployment tool for managing certificate lifecycles.
+type: binary
+environmentFile: /etc/propstat/conf/ssldeploy/ssldeploy.env
+iniFile: /etc/propstat/conf/ssldeploy/ssldeploy.ini
+license: https://github.com/go-acme/lego?tab=MIT-1-ov-file
+
+installation:
+  - dependencies:
+      - nginx
+      - ufw
+      - python3
+      - pip
+      
+  - psdependencies:
+      - lego
+
+  - sources:
+      - github:
+          repo: propstat/ssldeploy
+          release-type: clone

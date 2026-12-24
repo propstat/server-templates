@@ -1,0 +1,18 @@
+%YAML 1.2
+---
+name: lego
+ps_product: lego
+description: Lego is a go written acme client.
+type: binary
+environmentFile: /etc/propstat/conf/lego/lego.env
+iniFile: /etc/propstat/conf/lego/lego.ini
+license: https://github.com/go-acme/lego?tab=MIT-1-ov-file
+
+installation:
+  - dependencies:
+
+  - sources:
+      - github:
+          repo: go-acme/lego
+          binary-name: lego
+          release-type: release

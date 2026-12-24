@@ -193,6 +193,25 @@ is_dns_list() {
     done
 }
 
+# The upstream DNS servers in use now, comma-separated: systemd-resolved's list,
+# or resolv.conf without the local stub. Link-scoped addresses are skipped.
+current_dns() {
+    for file in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
+        [ -r "$file" ] || continue
+        servers=
+        for server in $(awk '$1 == "nameserver" { print $2 }' "$file"); do
+            case $server in 127.*|::1) continue ;; esac
+            if is_ipv4 "$server" || is_ipv6 "$server"; then
+                servers="${servers:+${servers},}${server}"
+            fi
+        done
+        if [ -n "$servers" ]; then
+            printf '%s' "$servers"
+            return 0
+        fi
+    done
+}
+
 is_listed_interface() {
     case $1 in
         ""|*[!a-zA-Z0-9_.-]*) return 1 ;;
@@ -656,10 +675,27 @@ change_ip() {
         IPV6_GATEWAY=$REPLY
     fi
 
-    ask "DNS server IPs, comma-separated (leave blank to use DNS from the existing config or DHCP): " \
-        is_dns_list \
-        "Invalid DNS servers. Enter IPv4 or IPv6 addresses separated by commas, for example 1.1.1.1,9.9.9.9, or leave it blank." \
-        optional
+    # DNS can only come from DHCP if one of the families uses it. Without DHCP,
+    # servers are required; the ones in use now are offered as the default.
+    if [ "$IPV4_MODE" = dhcp ] || [ "$IPV6_MODE" = dhcp ]; then
+        ask "DNS server IPs, comma-separated (leave blank to use the DNS servers from DHCP): " \
+            is_dns_list \
+            "Invalid DNS servers. Enter IPv4 or IPv6 addresses separated by commas, for example 1.1.1.1,9.9.9.9, or leave it blank." \
+            optional
+    else
+        CURRENT_DNS=$(current_dns)
+        if [ -n "$CURRENT_DNS" ]; then
+            ask "DNS server IPs, comma-separated (leave blank to keep ${CURRENT_DNS}): " \
+                is_dns_list \
+                "Invalid DNS servers. Enter IPv4 or IPv6 addresses separated by commas, for example 1.1.1.1,9.9.9.9, or leave it blank." \
+                optional
+            [ -n "$REPLY" ] || REPLY=$CURRENT_DNS
+        else
+            ask "DNS server IPs, comma-separated (required without DHCP): " \
+                is_dns_list \
+                "Invalid DNS servers. Enter IPv4 or IPv6 addresses separated by commas, for example 1.1.1.1,9.9.9.9."
+        fi
+    fi
     DNS_SERVERS=$(printf '%s' "$REPLY" | tr -d ' ')
 
     TMP_DIR=$(mktemp -d) || fail "Could not create temporary files."

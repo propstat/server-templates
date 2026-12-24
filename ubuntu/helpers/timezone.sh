@@ -91,13 +91,26 @@ is_timezone() {
     printf '%s\n' "$TIMEZONES" | grep -Fxq "$1"
 }
 
+# All supported timezones, in columns when the terminal allows it.
+list_timezones() {
+    if command -v column >/dev/null 2>&1; then
+        printf '%s\n' "$TIMEZONES" | column -c "$(tput cols 2>/dev/null || printf 80)"
+    else
+        printf '%s\n' "$TIMEZONES"
+    fi
+}
+
 if [ "$#" -eq 0 ]; then
-    # Asked interactively: an unknown timezone is asked for again.
+    # Asked interactively: "h" or "help" lists the timezones, and an unknown
+    # timezone is asked for again.
     while :; do
-        printf '%s' "Enter an IANA timezone (for example Europe/Berlin): "
+        printf '%s' "Enter an IANA timezone (for example Europe/Berlin), or h to list all: "
         IFS= read -r REQUESTED_TIMEZONE || fail "Could not read the timezone."
+        case $REQUESTED_TIMEZONE in
+            h|help) list_timezones; continue ;;
+        esac
         is_timezone "$REQUESTED_TIMEZONE" && break
-        printf '%s\n' "Unknown timezone: $REQUESTED_TIMEZONE. List them with: timedatectl list-timezones" >&2
+        printf '%s\n' "Unknown timezone: $REQUESTED_TIMEZONE. Enter h to list all supported timezones." >&2
     done
 elif ! is_timezone "$REQUESTED_TIMEZONE"; then
     fail "Unknown timezone: $REQUESTED_TIMEZONE"

@@ -212,6 +212,13 @@ cat << EOF
 ${PS_GREEN}${PS_BOLD}Privacy Policy${NC}
 =========================================================
 
+${PS_RED}${PS_BOLD}THE TOOLS MIGHT YOU ARE INSTALLING${NC}
+${PS_RED}${PS_BOLD}MIGHT PERFORM ACTIONS SUBJECT TO${NC}
+${PS_RED}${PS_BOLD}PRIVACY REGULATIONS AND GOVERNED${NC}
+${PS_RED}${PS_BOLD}BY OUR PRIVACY POLICY.${NC}
+
+=========================================================
+
 Please use the following link to view the privacy policy:
 https://propstat.org/legal/privacy-policy/
 

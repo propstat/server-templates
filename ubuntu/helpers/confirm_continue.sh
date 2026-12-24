@@ -68,7 +68,7 @@ confirm_continue() {
     # Print msg_yes, run on_yes callback, then print endmsg
     _cc_yes() {
         _cc_respond "$_msg_y" "$_on_y" 0; _rc=$?
-        printf '%s\n' "$_msg_end" >&2
+        [ -z "$_msg_end" ] || printf '%s\n' "$_msg_end" >&2
         return $_rc
     }
 

@@ -33,9 +33,10 @@ fi
 
 CURRENT_TIMEZONE=$(timedatectl show --property=Timezone --value) ||
     fail "Could not read the current system timezone."
-printf 'Current timezone: %s\n' "$CURRENT_TIMEZONE"
 
-if [ "$#" -eq 0 ]; then
+if [ "$#" -eq 1 ]; then
+    printf 'Current timezone: %s\n' "$CURRENT_TIMEZONE"
+else
     if [ -r /usr/bin/confirm_continue ]; then
         . /usr/bin/confirm_continue
     else
@@ -50,28 +51,41 @@ if [ "$#" -eq 0 ]; then
         fail "The confirmation helper did not define confirm_continue."
     fi
 
+    # The local time follows the system timezone; UTC is shown for comparison.
+    LOCAL_TIME=$(date '+%Y-%m-%d %H:%M')
+    UTC_TIME=$(date -u '+%H:%M')
+
     REQUEST_CHANGE=0
-    confirm_continue -n \
-        -startmsg="Would you like to change the timezone?" \
+    confirm_continue -y \
+        -startmsg="Timezone: ${CURRENT_TIMEZONE}, local time: ${LOCAL_TIME} (UTC ${UTC_TIME})" \
+        msg_prompt="Is this correct? [Y/n]: " \
         -endmsg= \
-        msg_yes="Timezone change selected." \
-        msg_no="Timezone unchanged." \
-        on_yes="REQUEST_CHANGE=1" \
-        on_no="REQUEST_CHANGE=0"
+        msg_yes="Keeping the timezone ${CURRENT_TIMEZONE}." \
+        msg_no="Changing the timezone." \
+        on_yes="REQUEST_CHANGE=0" \
+        on_no="REQUEST_CHANGE=1"
 
     if [ "$REQUEST_CHANGE" -eq 0 ]; then
         exit 0
-    fi
-
-    printf '%s' "Enter an IANA timezone (for example Europe/Berlin): "
-    if ! IFS= read -r REQUESTED_TIMEZONE; then
-        fail "Could not read the timezone."
     fi
 fi
 
 TIMEZONES=$(timedatectl list-timezones) ||
     fail "Could not retrieve the available timezones."
-if ! printf '%s\n' "$TIMEZONES" | grep -Fxq "$REQUESTED_TIMEZONE"; then
+
+is_timezone() {
+    printf '%s\n' "$TIMEZONES" | grep -Fxq "$1"
+}
+
+if [ "$#" -eq 0 ]; then
+    # Asked interactively: an unknown timezone is asked for again.
+    while :; do
+        printf '%s' "Enter an IANA timezone (for example Europe/Berlin): "
+        IFS= read -r REQUESTED_TIMEZONE || fail "Could not read the timezone."
+        is_timezone "$REQUESTED_TIMEZONE" && break
+        printf '%s\n' "Unknown timezone: $REQUESTED_TIMEZONE. List them with: timedatectl list-timezones" >&2
+    done
+elif ! is_timezone "$REQUESTED_TIMEZONE"; then
     fail "Unknown timezone: $REQUESTED_TIMEZONE"
 fi
 

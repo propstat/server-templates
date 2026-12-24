@@ -584,14 +584,16 @@ systemctl enable --now propstat-cf-ip.timer
 
 # Show the hostname and domain and offer to change them.
 if ! /usr/bin/network-settings --hostname; then
-    printf '%s\n' "${PS_RED}${PS_BOLD}The hostname could not be changed; continuing with the current one.${NC}"
+    printf '%s\n' "${PS_ORANGE}${PS_BOLD}Warning: The hostname could not be changed; continuing with the current one.${NC}"
+    log_warning "Hostname step failed; continuing with the current hostname."
 fi
 
 # Show the timezone and offer to change it, before the update reboot time is
 # chosen in local time.
 
 if ! /usr/bin/timezone; then
-    printf '%s\n' "${PS_RED}${PS_BOLD}The timezone could not be changed; continuing with the current one.${NC}"
+    printf '%s\n' "${PS_ORANGE}${PS_BOLD}Warning: The timezone could not be changed; continuing with the current one.${NC}"
+    log_warning "Timezone step failed; continuing with the current timezone."
 fi
 
 # Determine the public IP using Cloudflare DNS, then Google DNS as a fallback.

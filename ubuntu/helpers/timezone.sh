@@ -1,6 +1,14 @@
 #!/bin/sh
 set -eu
 
+# ==============================================================================
+# PROPSTAT COLOR PALETTE
+# ==============================================================================
+
+PS_GREEN=$(printf '\033[38;2;92;170;127m')         # #5CAA7F
+PS_BOLD=$(printf '\033[1m')
+NC=$(printf '\033[0m')
+
 usage() {
     printf '%s\n' \
         "Usage: $0 [AREA/CITY]" \
@@ -51,27 +59,25 @@ else
         fail "The confirmation helper did not define confirm_continue."
     fi
 
+    printf '%s\n' \
+        "" \
+        "=========================================================" \
+        "${PS_GREEN}${PS_BOLD}Time Zone Setting${NC}" \
+        "=========================================================" \
+        ""
+
     # The local time follows the system timezone; UTC is shown for comparison.
-    
-cat << EOF
-
-=========================================================
-${PS_GREEN}${PS_BOLD}Time Zone Setting${NC}
-=========================================================
-
-EOF
-    
     LOCAL_TIME=$(date '+%Y-%m-%d %H:%M')
     UTC_TIME=$(date -u '+%H:%M')
 
     REQUEST_CHANGE=0
-    confirm_continue -y \
-        -startmsg="The current Timezone is ${CURRENT_TIMEZONE}, local time: ${LOCAL_TIME} (UTC ${UTC_TIME}), do you want to change it? [Y/n]" \
+    confirm_continue -n \
+        -startmsg="The current timezone is ${CURRENT_TIMEZONE}, local time: ${LOCAL_TIME} (UTC ${UTC_TIME}). Do you want to change it?" \
         -endmsg= \
-        msg_yes="Keeping the timezone ${CURRENT_TIMEZONE}." \
-        msg_no="Changing the timezone." \
-        on_yes="REQUEST_CHANGE=0" \
-        on_no="REQUEST_CHANGE=1"
+        msg_yes="Changing the timezone." \
+        msg_no="Keeping the timezone ${CURRENT_TIMEZONE}." \
+        on_yes="REQUEST_CHANGE=1" \
+        on_no="REQUEST_CHANGE=0"
 
     if [ "$REQUEST_CHANGE" -eq 0 ]; then
         exit 0
